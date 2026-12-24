@@ -437,7 +437,17 @@ def main() -> int:
         "__attribute__((weak, visibility(\\"hidden\\"))) int sheng_devauth_offline_token(const uint8_t *u, const uint8_t *c, uint8_t *t) { (void)u;(void)c;(void)t; return -1; }\\n"
         "__attribute__((weak, visibility(\\"hidden\\"))) void sheng_thermal_level_tick(void) {}\\n"
         "__attribute__((weak, visibility(\\"hidden\\"))) volatile uint32_t sheng_thermal_pressure_level = 0;\\n"
-        "__attribute__((weak, visibility(\\"hidden\\"))) unsigned sheng_wifi_tx_room(void) { return 32; }\\n",
+        "__attribute__((weak, visibility(\\"hidden\\"))) unsigned sheng_wifi_tx_room(void) { return 32; }\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_read_ticks = 0;\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_hash_ticks = 0;\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_bytes = 0;\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) unsigned long cs_native4k_ready_blobs = 0;\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_digest_wall[2] = {0, 0};\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_digest_cpu[2] = {0, 0};\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_digest_bytes[2] = {0, 0};\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_chunk_ticks = 0;\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) uint64_t cs_native4k_record_ticks = 0;\\n"
+        "__attribute__((weak, visibility(\\"hidden\\"))) unsigned long cs_native4k_chunks_made = 0;\\n",
         encoding="utf-8",
     )
     rc_path = Path(args.tree).resolve() / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json"
