@@ -18,6 +18,8 @@
 #include "YudiPanelM80Pps.h"
 
 extern "C" int yudi_backlight_set(uint32_t level, int kick_en) __attribute__((weak_import));
+extern "C" int yudi_backlight_pwm_read(uint32_t *pwm_a, uint32_t *pwm_b, uint32_t *cfg_a, uint32_t *cfg_b) __attribute__((weak_import));
+extern "C" int yudi_backlight_is_asleep(void) __attribute__((weak_import));
 extern "C" void yudi_touch_request_reload(void) __attribute__((weak_import));
 extern "C" void yudi_touch_check_alive(void) __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
@@ -101,6 +103,10 @@ struct PanelEsdState {
     uint32_t bootDmaOff0 = 0;
     uint32_t lastEsdMask = 0;
     uint32_t recovering = 0;
+    uint32_t pwmArmed = 0;
+    uint32_t lastPwmA = 0;
+    uint32_t lastPwmB = 0;
+    uint32_t pwmRecoveries = 0;
 } gPanel;
 
 inline uint32_t rd32(volatile uint32_t *b, uint32_t off) { return b[off >> 2]; }
@@ -336,19 +342,28 @@ int doRecover() {
 void panelEsdWorker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "yudi-panel-esd");
     unsigned highStreak = 0;
+    unsigned pwmPollDiv = 0;
+    unsigned pwmZeroStreak = 0;
+    unsigned pwmRetryCount = 0;
     int32_t prevBl = -1;
     for (;;) {
         IOSleep(500);
         const int32_t curBl = (&native_backlight_stats) ? native_backlight_stats[2] : -1;
+        const bool asleep = (curBl == 0) || (curBl > 0 && curBl < 100) ||
+                            (yudi_backlight_is_asleep && yudi_backlight_is_asleep() != 0);
         // Detect display wake (backlight 0 -> >0) and verify NT36532 touch firmware survived sleep
-        if (prevBl == 0 && curBl > 0 && yudi_touch_check_alive) {
-            yudi_touch_check_alive();
+        if (prevBl == 0 && curBl > 0) {
+            if (yudi_touch_check_alive) yudi_touch_check_alive();
+            pwmRetryCount = 0;
+            pwmZeroStreak = 0;
+            pwmPollDiv = 1; // Check PWM_OUT on the very next tick after wake
         }
         prevBl = curBl;
         if (!gPanel.enabled) continue;
-        // Never trigger ESD panel reset while the display is intentionally asleep (backlight == 0)
-        if (curBl == 0) {
+        // Never trigger panel reset while the display is intentionally asleep or dimmed below active floor
+        if (asleep) {
             highStreak = 0;
+            pwmZeroStreak = 0;
             continue;
         }
         const uint32_t e0 = gpioIn(kPinEsd0);
@@ -362,9 +377,42 @@ void panelEsdWorker(void *, wait_result_t) {
                       gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask);
                 IOSleep(3000);
                 highStreak = 0;
+                pwmZeroStreak = 0;
             }
-        } else {
-            highStreak = 0;
+            continue;
+        }
+        highStreak = 0;
+
+        // Secondary silent-blackout detector: on yudi, KTZ8866 BL_CFG1 (0x02)=0x53 has PWM_ENABLE=1,
+        // so if NT36532 silently drops PWM_OUT to 0% without asserting ESD_ERR GPIO 20/116, both
+        // KTZ8866 chips drop LED power to 0 W. Self-calibrate pwmArmed only after observing live
+        // PWM2DIG >= 16 while lit, then auto-recover if PWM2DIG stays 0 for 3 consecutive 1s polls.
+        if (yudi_backlight_pwm_read && (++pwmPollDiv >= 2u)) {
+            pwmPollDiv = 0;
+            uint32_t pa = 0, pb = 0, ca = 0, cb = 0;
+            if (yudi_backlight_pwm_read(&pa, &pb, &ca, &cb) == 0) {
+                gPanel.lastPwmA = pa;
+                gPanel.lastPwmB = pb;
+                const bool pwmEn = ((ca & 1u) != 0u) && ((cb & 1u) != 0u);
+                if (pwmEn && pa >= 16u && pb >= 16u) {
+                    gPanel.pwmArmed = 1u;
+                    pwmZeroStreak = 0;
+                    pwmRetryCount = 0;
+                } else if (gPanel.pwmArmed && pwmEn && pa == 0u && pb == 0u) {
+                    if (++pwmZeroStreak >= 3u && pwmRetryCount < 2u) {
+                        const int rc = doRecover();
+                        gPanel.pwmRecoveries++;
+                        pwmRetryCount++;
+                        IOLog("YudiPanelEsd: silent PWM_OUT=0 recover #%u rc=%d bl=%d pwm=(%u,%u)\n",
+                              gPanel.pwmRecoveries, rc, curBl, pa, pb);
+                        IOSleep(5000);
+                        pwmZeroStreak = 0;
+                        highStreak = 0;
+                    }
+                } else {
+                    pwmZeroStreak = 0;
+                }
+            }
         }
     }
 }
@@ -422,9 +470,10 @@ extern "C" size_t yudi_panel_esd_info(char *buf, size_t cap) {
     const uint32_t dm0 = gPanel.dsi0.va ? rd32(gPanel.dsi0.va, kDsiDmaCtrl) : 0u;
     const uint32_t ic0 = gPanel.dsi0.va ? rd32(gPanel.dsi0.va, kDsiIntCtrl) : 0u;
     int n = snprintf(buf, cap,
-        "panel st=%u en=%u esd=(%u,%u) mask=%u rec=%u rc=%d dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x dma_pa=%x\r\n",
+        "panel st=%u en=%u esd=(%u,%u) mask=%u rec=%u rc=%d pwm=(%u,%u) arm=%u prec=%u dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x dma_pa=%x\r\n",
         gPanel.started, gPanel.enabled, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask,
-        gPanel.recoveries, gPanel.lastRc, d0c, d0s, d1c, d1s, dm0, ic0,
+        gPanel.recoveries, gPanel.lastRc, gPanel.lastPwmA, gPanel.lastPwmB, gPanel.pwmArmed, gPanel.pwmRecoveries,
+        d0c, d0s, d1c, d1s, dm0, ic0,
         gPanel.bootClkCtrl[0], gPanel.bootLaneCtrl[0], static_cast<uint32_t>(kCmdDmaPhys));
     return n > 0 ? static_cast<size_t>(n) : 0u;
 }
