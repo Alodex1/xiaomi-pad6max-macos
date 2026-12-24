@@ -379,6 +379,25 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
             include_dirs=[REPO / "package"],
         )
 
+    def test_dpu_cache_hit_and_a730_tile_max_1024(self) -> None:
+        # Guard against returning false from native_dpu_ubwc_companion_matches (causes 2x/frame 20MB SMMU remaps + TLBIALL)
+        bld = (REPO / "scripts/build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *comp_desc, bool cur_active) { return !cur_active && !comp_desc; }',
+            bld,
+        )
+        self.assertNotIn(
+            'native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *, bool) { return false; }',
+            bld,
+        )
+        # Guard Adreno 730v3 (FD725) hardware 1024x1024 GMEM tile limit + 0x100000 Sysmem CCU offset
+        nm_patch = (REPO / "scripts/apply_yudi_nativemetal_a730_patches.py").read_text(encoding="utf-8")
+        self.assertIn("NM_A730_TILE_MAX_W", nm_patch)
+        self.assertIn("NM_A730_TILE_MAX_H", nm_patch)
+        self.assertIn("UINT32_C(1024)", nm_patch)
+        self.assertIn("NM_A730_SYSMEM_COLOR_CCU_OFFSET", nm_patch)
+        self.assertIn("UINT32_C(0x00100000)", nm_patch)
+
 
 if __name__ == "__main__":
     unittest.main()

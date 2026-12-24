@@ -85,11 +85,14 @@ def main() -> None:
         "#define NM_A730_GMEM_TOTAL_BYTES        UINT32_C(0x00200000) /* 2 MiB */\n"
         "#define NM_A730_GMEM_COLOR_CCU_OFFSET   UINT32_C(0x001F8000) /* 2 MiB - 4 * 8 KiB */\n"
         "#define NM_A730_GMEM_USABLE_BYTES       UINT32_C(0x001F8000)\n"
+        "#define NM_A730_SYSMEM_COLOR_CCU_OFFSET UINT32_C(0x00100000) /* 4 CCUs * 256 KiB depth */\n"
         "#define NM_A730_TILE_ALIGN_W            UINT32_C(64)\n"
+        "#define NM_A730_TILE_MAX_W              UINT32_C(1024) /* Mesa FD725/A730v3 hardware bin limit */\n"
+        "#define NM_A730_TILE_MAX_H              UINT32_C(1024)\n"
         "#define NM_A740_GMEM_TOTAL_BYTES        UINT32_C(0x00300000) /* 3 MiB */\n"
         "#define NM_A740_GMEM_COLOR_CCU_OFFSET   UINT32_C(0x002F4000) /* 3 MiB - 6 * 8 KiB */\n"
         "#define NM_A740_GMEM_USABLE_BYTES       UINT32_C(0x002F4000)",
-        "gmem_a740.h A730 2 MiB GMEM constants",
+        "gmem_a740.h A730 2 MiB GMEM & 1024x1024 tile_max constants",
     )
     patch_replace(
         nm / "cpp/pm4-a740/include/pm4_a740/ib_writer.hpp",
@@ -125,12 +128,74 @@ def main() -> None:
     )
     patch_replace(
         nm / "cpp/pm4-a740/src/gmem_a740.cpp",
+        "    const uint32_t max_w =\n"
+        "        (std::min(NM_A740_TILE_MAX_W, align_up_u32(rp->render_width, tile_align_w)) / tile_align_w) *\n"
+        "        tile_align_w;\n"
+        "    const uint32_t max_h =\n"
+        "        (std::min(NM_A740_TILE_MAX_H, align_up_u32(rp->render_height, tile_align_h)) / tile_align_h) *\n"
+        "        tile_align_h;",
+        "    const uint32_t tile_max_w = (chip_id == NM_ADRENO730_CHIP_ID) ? NM_A730_TILE_MAX_W : NM_A740_TILE_MAX_W;\n"
+        "    const uint32_t tile_max_h = (chip_id == NM_ADRENO730_CHIP_ID) ? NM_A730_TILE_MAX_H : NM_A740_TILE_MAX_H;\n"
+        "    const uint32_t max_w =\n"
+        "        (std::min(tile_max_w, align_up_u32(rp->render_width, tile_align_w)) / tile_align_w) *\n"
+        "        tile_align_w;\n"
+        "    const uint32_t max_h =\n"
+        "        (std::min(tile_max_h, align_up_u32(rp->render_height, tile_align_h)) / tile_align_h) *\n"
+        "        tile_align_h;",
+        "gmem_a740.cpp A730 tile_max_w/tile_max_h = 1024x1024",
+    )
+    patch_replace(
+        nm / "cpp/pm4-a740/src/gmem_a740.cpp",
         "        const uint32_t gmem_ccu_offset =\n"
         "            writer.is_a750() ? NM_A750_GMEM_COLOR_CCU_OFFSET : NM_A740_GMEM_COLOR_CCU_OFFSET;",
         "        const uint32_t gmem_ccu_offset =\n"
         "            writer.is_a750() ? NM_A750_GMEM_COLOR_CCU_OFFSET :\n"
         "            writer.is_a730() ? NM_A730_GMEM_COLOR_CCU_OFFSET : NM_A740_GMEM_COLOR_CCU_OFFSET;",
         "gmem_a740.cpp A730 CCU offset 0x1F8000",
+    )
+    patch_replace(
+        nm / "cpp/pm4-a740/src/gmem_a740.cpp",
+        "    const auto ccu_sys = RB_CCU_CACHE_CNTL(\n"
+        "        A7XX,\n"
+        "        .depth_offset_hi = 0,\n"
+        "        .color_offset_hi = 0,\n"
+        "        .depth_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .depth_offset = 0,\n"
+        "        .color_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .color_offset = 0x180000u,\n"
+        "    );",
+        "    const auto ccu_sys = RB_CCU_CACHE_CNTL(\n"
+        "        A7XX,\n"
+        "        .depth_offset_hi = 0,\n"
+        "        .color_offset_hi = 0,\n"
+        "        .depth_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .depth_offset = 0,\n"
+        "        .color_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .color_offset = writer.is_a730() ? NM_A730_SYSMEM_COLOR_CCU_OFFSET : 0x180000u,\n"
+        "    );",
+        "gmem_a740.cpp A730 sysmem CCU color_offset 0x100000",
+    )
+    patch_replace(
+        nm / "cpp/pm4-a740/src/sysmem_3d.cpp",
+        "    const auto ccu_cache = RB_CCU_CACHE_CNTL(\n"
+        "        A7XX,\n"
+        "        .depth_offset_hi = 0,\n"
+        "        .color_offset_hi = 0,\n"
+        "        .depth_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .depth_offset = 0,\n"
+        "        .color_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .color_offset = 0x180000u,\n"
+        "    );",
+        "    const auto ccu_cache = RB_CCU_CACHE_CNTL(\n"
+        "        A7XX,\n"
+        "        .depth_offset_hi = 0,\n"
+        "        .color_offset_hi = 0,\n"
+        "        .depth_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .depth_offset = 0,\n"
+        "        .color_cache_size = CCU_CACHE_SIZE_FULL,\n"
+        "        .color_offset = writer.is_a730() ? NM_A730_SYSMEM_COLOR_CCU_OFFSET : 0x180000u,\n"
+        "    );",
+        "sysmem_3d.cpp A730 sysmem CCU color_offset 0x100000",
     )
 
     # 6. Register yudi A730 Mesa ir3 errata patch (QCTDD07824087) if running in full CI workspace

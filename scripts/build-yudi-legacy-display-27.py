@@ -567,7 +567,7 @@ extern "C" volatile uint32_t sheng_system_sleeping = 0;
 extern "C" bool native_dpu_ubwc_ready(void) { return false; }
 extern "C" void native_dpu_set_scanout_slot(unsigned, uint64_t) {}
 extern "C" bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **out_comp, uint32_t *, uint32_t *, uint32_t *, uint32_t *) { if (out_comp) *out_comp = nullptr; return false; }
-extern "C" bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *, bool) { return false; }
+extern "C" bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *comp_desc, bool cur_active) { return !cur_active && !comp_desc; }
 extern "C" void sheng_display_standby_notify(bool) {}
 extern "C" bool sheng_display_standby_wait_awake(void) { return true; }
 extern "C" int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }

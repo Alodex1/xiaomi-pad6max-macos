@@ -102,6 +102,7 @@ final class SystemStatsModel: ObservableObject {
     private var hasPrevNet = false
     private var lastDiskTime: CFAbsoluteTime = 0
     private var lastBattTime: CFAbsoluteTime = 0
+    private var lastWifiTime: CFAbsoluteTime = 0
     private var lastMenuBarSnapshot: MenuBarSnapshot?
 
     // Auto-rotation debounce + cooldown + auto-brightness smoothing state
@@ -466,7 +467,10 @@ final class SystemStatsModel: ObservableObject {
         }
         if isPopoverVisible || forceFull {
             sampleUptime()
-            sampleWifiInfo()
+            if forceFull || (now - lastWifiTime) >= 6.0 {
+                sampleWifiInfo()
+                lastWifiTime = now
+            }
             sampleDisplayInfo()
             sampleSlpiSensors()
             if forceFull || (now - lastBattTime) >= 6.0 {
@@ -711,9 +715,6 @@ final class SystemStatsModel: ObservableObject {
         let rssi = iface.rssiValue()
         let ch = iface.wlanChannel()
         var parts: [String] = []
-        if let ssid = iface.ssid(), !ssid.isEmpty {
-            parts.append(ssid)
-        }
         if let c = ch {
             let band = c.channelBand == .band5GHz ? "5GHz" : (c.channelBand == .band2GHz ? "2.4GHz" : "6GHz")
             parts.append("\(band) Ch\(c.channelNumber)")
