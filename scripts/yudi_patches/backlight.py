@@ -3,20 +3,122 @@
 BL_REPLS = [
     ('#include <libkern/c++/OSSymbol.h>',
      '#include <libkern/c++/OSSymbol.h>\n#include <libkern/libkern.h>'),
-    ('#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\nconstexpr uint32_t kMinNits = 1, kMinMilliNits = 1355, kMinLevel = 100;',
-     '#if 1 /* yudi macOS 4K: always enable 17-point KTZ8866 exponential-inversion brightness curve */\nconstexpr uint32_t kMinNits = 1, kMinMilliNits = 1355, kMinLevel = 100;'),
-    ('#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n#ifdef __APPLE__\n#define SHENG_BL_RO_CONST',
-     '#if 1\n#ifdef __APPLE__\n#define SHENG_BL_RO_CONST'),
-    ('        OSNumber *minMilli = OSNumber::withNumber(\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n            kMinMilliNits',
-     '        OSNumber *minMilli = OSNumber::withNumber(\n#if 1\n            kMinMilliNits'),
-    ('    void publishCalibration() {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n        if (OSData *marketing = OSData::withBytes(kMacMarketingTable',
-     '    void publishCalibration() {\n#if 1\n        if (OSData *marketing = OSData::withBytes(kMacMarketingTable'),
-    ('        const struct {const char *key; uint32_t nits;} fields[] = {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n            {"lMinProduct", (uint32_t)kMacMarketingTable[0]}',
-     '        const struct {const char *key; uint32_t nits;} fields[] = {\n#if 1\n            {"lMinProduct", (uint32_t)kMacMarketingTable[0]}'),
-    ('    static uint32_t milliNitsForLevel(uint32_t value) {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX',
-     '    static uint32_t milliNitsForLevel(uint32_t value) {\n#if 1'),
-    ('    static uint32_t levelForNits(int32_t fixed) {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX',
-     '    static uint32_t levelForNits(int32_t fixed) {\n#if 1'),
+    ('constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;\n'
+     'constexpr uint32_t kMaxLevel = 2047, kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240;',
+     'constexpr uint32_t kMinNits = 1, kMinMilliNits = 1355, kMinLevel = 100;\n'
+     'constexpr uint32_t kMidNits = 114, kMaxNits = 500;\n'
+     'constexpr uint32_t kMaxLevel = 2047, kStepMs = 16, kPollMs = 1, kStepDeadlineMs = 25, kAttachMs = 250, kAttachTries = 240;\n'
+     '// 17-entry macOS marketing table aligned 1:1 with KTZ8866 hardware exponential mode (1.003040572^code):\n'
+     '// bars 0..16 map uniformly to DBV 100..2047 (+122 DBV/bar -> perceptually linear brightness on bars 1-16).\n'
+     'static const int32_t kMacMarketingTable[17] = {\n'
+     '    0x00015ae1, 0x0001f646, 0x0002d53f, 0x00041a5e,\n'
+     '    0x0005f127, 0x0008947b, 0x000c6d50, 0x0011ff3b,\n'
+     '    0x001a10e5, 0x0025a2d1, 0x0036824e, 0x004ef1aa,\n'
+     '    0x0071fcee, 0x00a516c9, 0x00ef18d5, 0x01593ba6,\n'
+     '    (int32_t)(kMaxNits << 16),\n'
+     '};'),
+    ('        OSNumber *minMilli = OSNumber::withNumber(kMinNits * 1000ULL, 32), *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);\n'
+     '        OSNumber *currentMilli = OSNumber::withNumber((uint64_t)value * kMaxNits * 1000 / kMaxLevel, 32);',
+     '        OSNumber *minMilli = OSNumber::withNumber(kMinMilliNits, 32), *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);\n'
+     '        OSNumber *currentMilli = OSNumber::withNumber(milliNitsForLevel(value), 32);'),
+    ('    void publishCalibration() {\n'
+     '        const int32_t table[] = {(int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16)};\n'
+     '        if (OSData *marketing = OSData::withBytes(table, sizeof table)) {\n'
+     '            setProperty("backlight-marketing-table", marketing);\n'
+     '            marketing->release();\n'
+     '        }\n'
+     '        // LmaxProduct is read as 4 bytes of 16.16. LmidProduct and LminProduct take a number as it is; as data they would be read as a float.\n'
+     '        if (OSData *value = OSData::withBytes(&table[2], sizeof table[2])) {\n'
+     '            setProperty("LmaxProduct", value);\n'
+     '            value->release();\n'
+     '        }\n'
+     '        const struct {const char *key; uint32_t nits;} products[] = {{"LminProduct", kMinNits}, {"LmidProduct", kMidNits}};\n'
+     '        for (const auto &product : products) {\n'
+     '            if (OSNumber *value = OSNumber::withNumber(product.nits, 32)) {\n'
+     '                setProperty(product.key, value);\n'
+     '                value->release();\n'
+     '            }\n'
+     '        }\n'
+     '        OSDictionary *calibration = OSDictionary::withCapacity(6);\n'
+     '        if (!calibration) return;\n'
+     '        const struct {const char *key; uint32_t nits;} fields[] = {{"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},\n'
+     '                                                                   {"lMinPanel", kMinNits}, {"lMidPanel", kMidNits}, {"lMaxPanel", kMaxNits}};\n'
+     '        for (const auto &field : fields) {\n'
+     '            if (OSNumber *number = OSNumber::withNumber((uint64_t)field.nits << 16, 32)) {\n'
+     '                calibration->setObject(field.key, number);\n'
+     '                number->release();\n'
+     '            }\n'
+     '        }\n'
+     '        setProperty("backlight-calibration-parameters", calibration);\n'
+     '        calibration->release();\n'
+     '    }',
+     '    void publishCalibration() {\n'
+     '        if (OSData *marketing = OSData::withBytes(kMacMarketingTable, sizeof kMacMarketingTable)) {\n'
+     '            setProperty("backlight-marketing-table", marketing);\n'
+     '            marketing->release();\n'
+     '        }\n'
+     '        if (OSData *value = OSData::withBytes(&kMacMarketingTable[16], sizeof kMacMarketingTable[16])) {\n'
+     '            setProperty("LmaxProduct", value);\n'
+     '            value->release();\n'
+     '        }\n'
+     '        const struct {const char *key; uint32_t nits;} products[] = {{"LminProduct", kMinNits}, {"LmidProduct", kMidNits}};\n'
+     '        for (const auto &product : products) {\n'
+     '            if (OSNumber *value = OSNumber::withNumber(product.nits, 32)) {\n'
+     '                setProperty(product.key, value);\n'
+     '                value->release();\n'
+     '            }\n'
+     '        }\n'
+     '        OSDictionary *calibration = OSDictionary::withCapacity(6);\n'
+     '        if (!calibration) return;\n'
+     '        const struct {const char *key; uint32_t nits;} fields[] = {\n'
+     '            {"lMinProduct", (uint32_t)kMacMarketingTable[0]}, {"lMidProduct", (uint32_t)kMacMarketingTable[12]},\n'
+     '            {"lMaxProduct", (uint32_t)kMacMarketingTable[16]}, {"lMinPanel", (uint32_t)kMacMarketingTable[0]},\n'
+     '            {"lMidPanel", (uint32_t)kMacMarketingTable[12]}, {"lMaxPanel", (uint32_t)kMacMarketingTable[16]}\n'
+     '        };\n'
+     '        for (const auto &field : fields) {\n'
+     '            if (OSNumber *number = OSNumber::withNumber(field.nits, 32)) {\n'
+     '                calibration->setObject(field.key, number);\n'
+     '                number->release();\n'
+     '            }\n'
+     '        }\n'
+     '        setProperty("backlight-calibration-parameters", calibration);\n'
+     '        calibration->release();\n'
+     '    }'),
+    ('    // Level for signed 16.16 nits, proportional as the LED current is; a lit panel never rounds down to off.\n'
+     '    static uint32_t levelForNits(int32_t fixed) {\n'
+     '        if (fixed <= 0) return 0;\n'
+     '        const uint64_t scale = (uint64_t)kMaxNits << 16;\n'
+     '        const uint64_t scaled = ((uint64_t)fixed * kMaxLevel + scale / 2) / scale;\n'
+     '        return scaled < 1 ? 1 : scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled;\n'
+     '    }',
+     '    // Invert KTZ8866 hardware exponential mode (1.003040572^code, CFG1 0x53 bit3=0) so macOS bars 1..16 step linearly.\n'
+     '    static uint32_t milliNitsForLevel(uint32_t value) {\n'
+     '        if (value == 0) return 0;\n'
+     '        if (value <= kMinLevel) return kMinMilliNits;\n'
+     '        if (value >= kMaxLevel) return kMaxNits * 1000;\n'
+     '        static const uint64_t kExpBitQ24[11] = {\n'
+     '            16828228, 16879396, 16982198, 17189684, 17612293, 18488935,\n'
+     '            20375295, 24745026, 36496897, 79394785, 375719779\n'
+     '        };\n'
+     '        uint64_t acc = 1ULL << 24;\n'
+     '        for (unsigned bit = 0; bit < 11; ++bit)\n'
+     '            if ((value >> bit) & 1u) acc = (acc * kExpBitQ24[bit] + (1ULL << 23)) >> 24;\n'
+     '        const uint32_t milli = (uint32_t)((acc * 1000 + (1ULL << 23)) >> 24);\n'
+     '        return milli < kMinMilliNits ? kMinMilliNits : milli > kMaxNits * 1000 ? kMaxNits * 1000 : milli;\n'
+     '    }\n'
+     '    static uint32_t levelForNits(int32_t fixed) {\n'
+     '        if (fixed <= 0) return 0;\n'
+     '        if (fixed <= kMacMarketingTable[0]) return kMinLevel;\n'
+     '        if (fixed >= (int32_t)(kMaxNits << 16)) return kMaxLevel;\n'
+     '        const uint64_t targetMilli = ((uint64_t)(uint32_t)fixed * 1000 + (1ULL << 15)) >> 16;\n'
+     '        uint32_t low = kMinLevel, high = kMaxLevel;\n'
+     '        while (low < high) {\n'
+     '            const uint32_t mid = low + (high - low + 1) / 2;\n'
+     '            if (milliNitsForLevel(mid) <= targetMilli) low = mid;\n'
+     '            else high = mid - 1;\n'
+     '        }\n'
+     '        return low;\n'
+     '    }'),
     ('extern "C" {extern volatile int32_t native_backlight_stats[16];}',
      'extern "C" {extern volatile int32_t native_backlight_stats[16];}\n'
      'extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));\n'

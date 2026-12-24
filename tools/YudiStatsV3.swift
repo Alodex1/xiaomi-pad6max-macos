@@ -94,9 +94,10 @@ final class SystemStatsModel: ObservableObject {
     private var lastBattTime: CFAbsoluteTime = 0
     private var lastMenuBarTitle: String = ""
 
-    // Auto-rotation debounce + auto-brightness smoothing state
+    // Auto-rotation debounce + cooldown + auto-brightness smoothing state
     private var pendingOri: Int = -1
     private var pendingOriTicks: Int = 0
+    private var lastRotateTime: CFAbsoluteTime = 0
     private var smoothedBrightness: Double = -1
     private var lastAutoBrightness: Double = -1
     private var autoBrightPauseUntil: CFAbsoluteTime = 0
@@ -244,8 +245,9 @@ final class SystemStatsModel: ObservableObject {
 
     private func sensorTick() {
         sampleSlpiSensors()
-        // 1. Hardware Auto-Rotation (BMI3x0 via SLPI, 2-tick ~1.2s debounce, ignores flat -1)
+        // 1. Hardware Auto-Rotation (BMI3x0 via SLPI, 3-tick ~1.8s debounce + 2.5s cooldown so WindowServer never wedges)
         if autoRotate && slpiStage >= 12 && accelSamples > 0 {
+            let now = CFAbsoluteTimeGetCurrent()
             let deg = accelOrientation
             if deg == 0 || deg == 90 || deg == 180 || deg == 270 {
                 if deg == pendingOri {
@@ -254,7 +256,8 @@ final class SystemStatsModel: ObservableObject {
                     pendingOri = deg
                     pendingOriTicks = 1
                 }
-                if pendingOriTicks >= 2 && deg != displayAngle {
+                if pendingOriTicks >= 3 && deg != displayAngle && (now - lastRotateTime) >= 2.5 {
+                    lastRotateTime = now
                     applyDisplayAngle(deg)
                 }
             }
