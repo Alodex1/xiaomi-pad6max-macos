@@ -448,8 +448,6 @@ bool setupShared() {
     c->period_frames = kPeriodFrames;
     c->ring_frames = kRingFrames;
     c->lead_frames = kLeadFrames;
-    c->in_lead_frames = kLeadFrames;
-    c->zero_period_frames = (kLeadFrames > 4096u) ? kRingFrames : 8192u;
     c->ticks_per_frame_q32 = (uint64_t)(((__uint128_t)1000000000ULL * tb.denom << 32) / ((uint64_t)kRate * tb.numer));
     c->out_anchor_host = mach_absolute_time();
     c->in_anchor_host = c->out_anchor_host;
