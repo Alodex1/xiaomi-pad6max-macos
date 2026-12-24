@@ -7,6 +7,8 @@
 #ifndef YUDI_SLPI_FASTRPC_H
 #define YUDI_SLPI_FASTRPC_H
 
+#include <mach/vm_param.h>
+
 extern "C" {
 #include "SmmuBypass.h"
 #include "YudiFastrpcProto.h"
@@ -78,13 +80,16 @@ static void slpiSmmuWr(void *ctx, unsigned off, uint32_t val) {
 
 static bool slpiFrpcMapDma32(SlpiFrpcDma &d, uint64_t pa, size_t bytes) {
     if (!pa || !bytes || (pa & 0xfffu) != 0u || pa > 0x100000000ULL || bytes > 0x100000000ULL - pa) return false;
-    IODeviceMemory *mem = IODeviceMemory::withRange(pa, bytes);
+    const uint64_t mask = static_cast<uint64_t>(PAGE_SIZE) - 1ull;
+    const uint64_t off = pa & mask;
+    const uint64_t span = (static_cast<uint64_t>(bytes) + off + mask) & ~mask;
+    IODeviceMemory *mem = IODeviceMemory::withRange(pa - off, span);
     if (!mem) return false;
     /* Normal cacheable RAM mapping + explicit cleanToPoc() guarantees both ARM64 alignment safety and DMA coherence. */
     d.map = mem->map(kIOMapAnywhere | kIOMapCopybackCache);
     mem->release();
     if (!d.map) return false;
-    d.va = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
+    d.va = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress() + off);
     d.pa = pa;
     d.bytes = bytes;
     bzero(d.va, bytes);

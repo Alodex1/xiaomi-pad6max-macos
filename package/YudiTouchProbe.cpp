@@ -13,6 +13,7 @@
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
@@ -162,10 +163,13 @@ struct Region {
     IOMemoryMap *map = nullptr;
     volatile uint8_t *va = nullptr;
     bool open(uint64_t phys, uint64_t size) {
-        IODeviceMemory *mem = IODeviceMemory::withRange(phys, size);
+        const uint64_t mask = static_cast<uint64_t>(PAGE_SIZE) - 1ull;
+        const uint64_t off = phys & mask;
+        const uint64_t span = (size + off + mask) & ~mask;
+        IODeviceMemory *mem = IODeviceMemory::withRange(phys - off, span);
         map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
         OSSafeReleaseNULL(mem);
-        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress()) : nullptr;
+        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress() + off) : nullptr;
         return va != nullptr;
     }
     uint32_t r(uint32_t off) const { return *reinterpret_cast<volatile uint32_t *>(va + off); }

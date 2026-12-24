@@ -381,14 +381,14 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
 
     def test_dpu_cache_hit_and_a730_tile_max_1024(self) -> None:
         # Guard against returning false from native_dpu_ubwc_companion_matches (causes 2x/frame 20MB SMMU remaps + TLBIALL)
-        bld = (REPO / "scripts/build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
+        sup = (REPO / "scripts/yudi_patches/display_support.py").read_text(encoding="utf-8")
         self.assertIn(
             'native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *comp_desc, bool cur_active) { return !cur_active && !comp_desc; }',
-            bld,
+            sup,
         )
         self.assertNotIn(
             'native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *, bool) { return false; }',
-            bld,
+            sup,
         )
         # Guard Adreno 730v3 (FD725) hardware 1024x1024 GMEM tile limit + 0x100000 Sysmem CCU offset
         nm_patch = (REPO / "scripts/apply_yudi_nativemetal_a730_patches.py").read_text(encoding="utf-8")
@@ -406,25 +406,49 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("(1u << 27)", vb)
         self.assertIn("sheng_dpu_vblank_register", vb)
         self.assertIn("kSpuriousLimit", vb)
+        self.assertIn("armcpu_spi_mask(kMdssGicIntId, true)", vb)
+        self.assertIn("PAGE_SIZE", vb)
 
         stg = (REPO / "scripts/stage_yudi_device.py").read_text(encoding="utf-8")
         self.assertIn('gpu-log', stg)
         self.assertIn("if (diagnostics && second % 10 == 0) log_traffic();", stg)
         self.assertIn("unixnu_aks_diag", stg)
+        self.assertIn("SHENG_GPU_TOP = 11u", stg)
+        self.assertIn("CONFIG_XNU_ARM64_16K_PAGES=y", stg)
+        self.assertIn("CONFIG_XNU_NATIVE_CS_HASH_CACHE=n", stg)
 
         pol = (REPO / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
-        # Ensure Apple ID critical daemons are NOT in macOS default disable-jobs
-        m_start = pol.index('disable-jobs=com.apple.ReportMemoryException')
-        m_end = pol.index('\n#else', m_start)
+        self.assertIn("offline-key-events=1", pol)
+        # Ensure Apple ID critical daemons are NOT in macOS default disabled jobs
+        m_start = pol.index('macos_disabled_jobs[]')
+        m_end = pol.index('#endif', m_start)
         macos_disable = pol[m_start:m_end]
         for crit in ("com.apple.adid", "com.apple.identityservicesd", "com.apple.fairplayd", "com.apple.akd", "com.apple.apsd"):
             self.assertNotIn(crit, macos_disable)
         self.assertIn("jobs[1024]", pol)
 
         bld = (REPO / "scripts/build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
+        sup = (REPO / "scripts/yudi_patches/display_support.py").read_text(encoding="utf-8")
         self.assertIn("YudiDpuVblank.cpp", bld)
         self.assertIn("YudiDpuVblank.o", bld)
-        self.assertIn("extern \"C\" void sheng_gpu_note_display_wait(void) {}", bld)
+        self.assertIn("build_bluetooth", bld)
+        self.assertIn("extern \"C\" void sheng_gpu_note_display_wait(void) {}", sup)
+        self.assertNotIn("sheng_system_sleeping = 0", sup)
+
+        esd = (REPO / "package/YudiPanelEsd.cpp").read_text(encoding="utf-8")
+        self.assertIn("sheng_display_standby_wait_awake", esd)
+        self.assertIn("sheng_display_standby_sleep_quiesce", esd)
+        self.assertIn("yudi_dpu_vblank_suspend", esd)
+
+        # Ensure all 8 Yudi MMIO drivers use PAGE_SIZE alignment for 16K hybrid compatibility
+        for rel in (
+            "package/YudiDpuVblank.cpp", "package/YudiPanelEsd.cpp", "package/YudiUsbCdc.cpp",
+            "package/YudiAudioProbe.cpp", "package/YudiTouchProbe.cpp", "package/YudiWifiPlatform.cpp",
+            "package/YudiHwProbe.cpp", "package/YudiSlpiFastrpc.h",
+        ):
+            src = (REPO / rel).read_text(encoding="utf-8")
+            self.assertIn("PAGE_SIZE", src, f"{rel} must page-align MMIO for 16K kernels")
+
         wifi = (REPO / "package/YudiWifiPlatform.cpp").read_text(encoding="utf-8")
         self.assertIn("pmap_valid_page((ppnum_t)(pa >> PAGE_SHIFT))", wifi)
         self.assertNotIn("pa >> 12", wifi)

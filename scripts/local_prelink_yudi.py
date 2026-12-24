@@ -80,6 +80,7 @@ def main() -> None:
     ap.add_argument("--nvt-fw", required=True, type=Path, help="Local novatek_nt36532_m80_fw_csot.bin")
     ap.add_argument("--zap-fw", required=True, type=Path, help="Local a730_zap.mbn")
     ap.add_argument("--output", required=True, type=Path, help="Output prelinked kernel.macho")
+    ap.add_argument("--page-size", type=int, default=4096, choices=(4096, 16384), help="Target kernel page size (4096 or 16384)")
     args = ap.parse_args()
 
     kc_sha = hashlib.sha256(args.kernelcache.read_bytes()).hexdigest()
@@ -107,6 +108,8 @@ def main() -> None:
         str(args.kernelcache),
         "--slide",
         str(prelink.get("slide", "0x0")),
+        "--page-size",
+        str(args.page_size),
         "--output",
         str(args.output),
     ]

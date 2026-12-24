@@ -98,7 +98,7 @@ def download_from_ci(run_id: str, dest_dir: Path) -> Path:
     return unpre
 
 
-def prelink_kernel(unprelinked: Path, out_macho: Path) -> None:
+def prelink_kernel(unprelinked: Path, out_macho: Path, page_size: int = 4096) -> None:
     if out_macho.exists():
         out_macho.unlink()
     py = str(PY312 if PY312.is_file() else sys.executable)
@@ -110,6 +110,7 @@ def prelink_kernel(unprelinked: Path, out_macho: Path) -> None:
         "--kernelcache", str(SCRATCH / "assets/ipsw-26C5035r/kernelcache.decompressed"),
         "--nvt-fw", str(CI_DIR / "private-firmware/novatek_nt36532_m80_fw_csot.bin"),
         "--zap-fw", str(CI_DIR / "private-firmware/qcom/sm8475/Xiaomi/yudi/a730_zap.mbn"),
+        "--page-size", str(page_size),
         "--output", str(out_macho),
     ])
 
@@ -128,11 +129,15 @@ def pack_boot_image(
         return f"/workspace/yudi/{rel}"
 
     gpu_addon = gpu_addon_override or (
-        SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-p16384/desktop-addon.bin"
+        SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v5-p16384/desktop-addon-bt-lean.bin"
         if page_size == 16384
-        else SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v2-p4096/desktop-addon.bin"
+        else SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v4-p4096/desktop-addon-bt-lean.bin"
     )
-    trustcache = trustcache_override or (SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v2-p4096.bin")
+    trustcache = trustcache_override or (
+        SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v5-bt-audio-p16384.bin"
+        if page_size == 16384
+        else SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v4-bt-audio-p4096.bin"
+    )
     env = dict(os.environ, LIMA_HOME=str(SCRATCH / "lima-home"))
 
     cmd = [
@@ -306,7 +311,7 @@ def main() -> int:
             unpre = download_from_ci(args.run_id, stage_dir / "ci-download")
         else:
             raise SystemExit("Must pass --run-id or --unprelinked")
-        prelink_kernel(unpre, kernel_macho)
+        prelink_kernel(unpre, kernel_macho, page_size=args.page_size)
     pack_boot_image(
         stage_dir,
         kernel_macho,

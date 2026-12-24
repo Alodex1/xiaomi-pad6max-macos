@@ -9,6 +9,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/thread.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
@@ -22,6 +23,8 @@ extern "C" int yudi_backlight_pwm_read(uint32_t *pwm_a, uint32_t *pwm_b, uint32_
 extern "C" int yudi_backlight_is_asleep(void) __attribute__((weak_import));
 extern "C" void yudi_touch_request_reload(void) __attribute__((weak_import));
 extern "C" void yudi_touch_check_alive(void) __attribute__((weak_import));
+extern "C" void yudi_dpu_vblank_suspend(bool suspend) __attribute__((weak_import));
+extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 
 namespace {
@@ -76,11 +79,14 @@ struct MmioWin {
     volatile uint32_t *va = nullptr;
     bool open(uint64_t pa, size_t len, IOOptionBits cache = kIOMapInhibitCache) {
         if (va) return true;
-        desc = IOMemoryDescriptor::withPhysicalAddress(pa, len, kIODirectionInOut);
+        const uint64_t pageMask = static_cast<uint64_t>(PAGE_SIZE) - 1ull;
+        const uint64_t off = pa & pageMask;
+        const size_t span = static_cast<size_t>((static_cast<uint64_t>(len) + off + pageMask) & ~pageMask);
+        desc = IOMemoryDescriptor::withPhysicalAddress(pa - off, span, kIODirectionInOut);
         if (!desc) return false;
         map = desc->map(cache);
         if (!map) { desc->release(); desc = nullptr; return false; }
-        va = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+        va = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + off);
         return va != nullptr;
     }
 };
@@ -150,9 +156,10 @@ bool sendDsiOne(volatile uint32_t *dsi, size_t pktLen) {
     const uint32_t dmaCtrl = (savedDma & ~kDmaBroadcast) | kDmaLowPower | kDmaEmbedded;
     wr32(dsi, kDsiDmaCtrl, dmaCtrl);
 
-    // Clear stale CMD_DMA_DONE status (bit 0) and enable mask (bit 1)
+    // Clear stale CMD_DMA_DONE status (bit 0) WITHOUT enabling CMD_DMA_DONE IRQ mask (bit 1),
+    // because we poll bit 0 directly and enabling bit 1 asserts shared MDSS GIC SPI 83.
     const uint32_t ic = rd32(dsi, kDsiIntCtrl);
-    wr32(dsi, kDsiIntCtrl, ic | kIntDmaDone | kIntDmaMask);
+    wr32(dsi, kDsiIntCtrl, (ic & ~kIntDmaMask) | kIntDmaDone);
 
     // ALWAYS use reserved splash FB tail kCmdDmaPhys (0xb93c5000, 1:1 mapped in MDSS SMMU,
     // never allocated by XNU) — NEVER UEFI's freed bootDmaOff0 (0xfc7fxxxx live RAM!).
@@ -235,6 +242,7 @@ int doProbe() {
         return -1;
     if (__atomic_exchange_n(&gPanel.recovering, 1u, __ATOMIC_ACQ_REL))
         return -2;
+    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(true);
     dsiEnterCmdMode(gPanel.dsi0.va, 0u);
     dsiEnterCmdMode(gPanel.dsi1.va, 1u);
 
@@ -242,6 +250,7 @@ int doProbe() {
     const int rc = sendDsiBroadcastCmd(0x05u, nopCmd, 1u) ? 0 : -4;
 
     dsiRestoreVideoMode();
+    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(false);
     gPanel.lastRc = rc;
     __atomic_store_n(&gPanel.recovering, 0u, __ATOMIC_RELEASE);
     return rc;
@@ -252,6 +261,7 @@ int doRecover() {
         return -1;
     if (__atomic_exchange_n(&gPanel.recovering, 1u, __ATOMIC_ACQ_REL))
         return -2;
+    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(true);
 
     const uint32_t savedIntf1 = gPanel.intf1.va ? rd32(gPanel.intf1.va, 0u) : 0u;
     const uint32_t savedIntf2 = gPanel.intf2.va ? rd32(gPanel.intf2.va, 0u) : 0u;
@@ -319,6 +329,7 @@ int doRecover() {
     dsiRestoreVideoMode();
     if (gPanel.intf2.va) wr32(gPanel.intf2.va, 0u, savedIntf2 ? savedIntf2 : 1u);
     if (gPanel.intf1.va) wr32(gPanel.intf1.va, 0u, savedIntf1 ? savedIntf1 : 1u);
+    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(false);
 
     // 5. Kick KTZ8866 backlight at previous brightness (clamped >= 100 so screen is always visible)
     if (yudi_backlight_set) {
@@ -349,7 +360,9 @@ void panelEsdWorker(void *, wait_result_t) {
     for (;;) {
         IOSleep(500);
         const int32_t curBl = (&native_backlight_stats) ? native_backlight_stats[2] : -1;
-        const bool asleep = (curBl == 0) || (curBl > 0 && curBl < 100) ||
+        const bool sysSleep = (&sheng_system_sleeping) &&
+                              (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
+        const bool asleep = sysSleep || (curBl == 0) || (curBl > 0 && curBl < 100) ||
                             (yudi_backlight_is_asleep && yudi_backlight_is_asleep() != 0);
         // Detect display wake (backlight 0 -> >0) and verify NT36532 touch firmware survived sleep
         if (prevBl == 0 && curBl > 0) {
@@ -476,4 +489,35 @@ extern "C" size_t yudi_panel_esd_info(char *buf, size_t cap) {
         d0c, d0s, d1c, d1s, dm0, ic0,
         gPanel.bootClkCtrl[0], gPanel.bootLaneCtrl[0], static_cast<uint32_t>(kCmdDmaPhys));
     return n > 0 ? static_cast<size_t>(n) : 0u;
+}
+
+// O-09 Deep Sleep Display Gating (matches upstream ShengDisplayStandby contract):
+// Skips late lockscreen DPU flips cleanly during kIOMessageSystemWillSleep -> HasPoweredOn
+// and suspends/resumes hardware VBlank IRQ cleanly across system sleep transitions.
+static volatile uint32_t gDisplayStandbyOff = 0u;
+static volatile uint32_t gDisplayStandbySleep = 0u;
+
+extern "C" void sheng_display_standby_notify(bool off) {
+    __atomic_store_n(&gDisplayStandbyOff, off ? 1u : 0u, __ATOMIC_RELEASE);
+}
+
+extern "C" bool sheng_display_standby_wait_awake(void) {
+    if (__atomic_load_n(&gDisplayStandbySleep, __ATOMIC_ACQUIRE) != 0u) return false;
+    if ((&sheng_system_sleeping) &&
+        __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u) {
+        return false;
+    }
+    return true;
+}
+
+extern "C" void sheng_display_standby_sleep_quiesce(void) {
+    __atomic_store_n(&gDisplayStandbySleep, 1u, __ATOMIC_RELEASE);
+    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(true);
+}
+
+extern "C" void sheng_display_standby_wake_async(void) {
+    __atomic_store_n(&gDisplayStandbySleep, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gDisplayStandbyOff, 0u, __ATOMIC_RELEASE);
+    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(false);
+    if (yudi_touch_check_alive) yudi_touch_check_alive();
 }

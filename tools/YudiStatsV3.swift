@@ -163,10 +163,10 @@ final class SystemStatsModel: ObservableObject {
         sensorTimer?.invalidate()
         sensorTimer = nil
         guard autoRotate || autoBrightness else { return }
-        let t = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.sensorTick()
         }
-        t.tolerance = 0.15
+        t.tolerance = 0.05
         RunLoop.main.add(t, forMode: .common)
         sensorTimer = t
     }
@@ -257,7 +257,7 @@ final class SystemStatsModel: ObservableObject {
 
     private func sensorTick() {
         sampleSlpiSensors()
-        // 1. Hardware Auto-Rotation (BMI3x0 via SLPI, 3-tick ~1.8s debounce + 2.5s cooldown so WindowServer never wedges)
+        // 1. Hardware Auto-Rotation (BMI3x0 via SLPI, 2-tick ~0.5s snappy debounce + 1.5s cooldown)
         if autoRotate && slpiStage >= 12 && accelSamples > 0 {
             let now = CFAbsoluteTimeGetCurrent()
             let deg = accelOrientation
@@ -268,7 +268,7 @@ final class SystemStatsModel: ObservableObject {
                     pendingOri = deg
                     pendingOriTicks = 1
                 }
-                if pendingOriTicks >= 3 && deg != displayAngle && (now - lastRotateTime) >= 2.5 {
+                if pendingOriTicks >= 2 && deg != displayAngle && (now - lastRotateTime) >= 1.5 {
                     lastRotateTime = now
                     applyDisplayAngle(deg)
                 }

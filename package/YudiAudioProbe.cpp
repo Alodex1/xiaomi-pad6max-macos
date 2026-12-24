@@ -21,6 +21,7 @@
 #include <IOKit/IOService.h>
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
+#include <mach/vm_param.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
@@ -129,11 +130,14 @@ struct RawWin {
 
 bool openWin(RawWin &w, uint64_t pa, size_t len, IOOptionBits cache = kIOMapInhibitCache) {
     if (w.va) return true;
-    IODeviceMemory *m = IODeviceMemory::withRange(pa, len);
+    const uint64_t mask = static_cast<uint64_t>(PAGE_SIZE) - 1ull;
+    const uint64_t off = pa & mask;
+    const uint64_t span = (static_cast<uint64_t>(len) + off + mask) & ~mask;
+    IODeviceMemory *m = IODeviceMemory::withRange(pa - off, span);
     if (!m) return false;
     w.map = m->map(kIOMapAnywhere | cache);
     m->release();
-    w.va = w.map ? static_cast<uintptr_t>(w.map->getVirtualAddress()) : 0;
+    w.va = w.map ? static_cast<uintptr_t>(w.map->getVirtualAddress() + off) : 0;
     return w.va != 0;
 }
 
@@ -444,6 +448,8 @@ bool setupShared() {
     c->period_frames = kPeriodFrames;
     c->ring_frames = kRingFrames;
     c->lead_frames = kLeadFrames;
+    c->in_lead_frames = kLeadFrames;
+    c->zero_period_frames = (kLeadFrames > 4096u) ? kRingFrames : 8192u;
     c->ticks_per_frame_q32 = (uint64_t)(((__uint128_t)1000000000ULL * tb.denom << 32) / ((uint64_t)kRate * tb.numer));
     c->out_anchor_host = mach_absolute_time();
     c->in_anchor_host = c->out_anchor_host;

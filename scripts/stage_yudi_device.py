@@ -291,6 +291,14 @@ GPU_POWER_PROBE_REPLS: list[tuple[str, str]] = [
     ),
 ]
 
+GPU_DCVS_POLICY_REPLS: list[tuple[str, str]] = [
+    ("    SHENG_GPU_TOP = 8u,", "    SHENG_GPU_TOP = 11u,"),
+    (
+        "static const uint32_t sheng_gpu_mhz[SHENG_GPU_TOP + 1u] SHENG_GPU_RO_CONST = {0u, 220u, 295u, 348u, 401u, 475u, 550u, 615u, 680u};",
+        "static const uint32_t sheng_gpu_mhz[SHENG_GPU_TOP + 1u] SHENG_GPU_RO_CONST = {0u, 220u, 317u, 439u, 515u, 580u, 645u, 710u, 765u, 815u, 862u, 900u};",
+    ),
+]
+
 BOOT_DIAG_EXPORT_C = """\
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -541,6 +549,35 @@ CONFIG_XNU_ARMCPU_NO_PLATFORM_SLEEP=y
 """
 
 
+DEFCONFIG_16K_TXT = """\
+# Xiaomi Pad 6 Max 14 (yudi) XNU 12377.121.6 macOS 27.3 (26C5035r) 16K-page hybrid defconfig
+# CPU uses 16 KiB pages (eliminates 4K cs_native4k SHA-256 boot overhead), GPU/SMMU keep 4 KiB pages.
+# Security red line: NO signature/AMFI relaxation; CONFIG_XNU_NATIVE_AES stays unset.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_ARM64_16K_PAGES=y
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sheng-source-storage/libShengSourceStorage.a -Wl,-force_load,{tree}/build/yudi-diag-stubs/libYudiDiagStubs.a"
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="79157BD4-6A8C-45D6-A0EB-11FEA89BDE46"
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+CONFIG_XNU_NATIVE_ADRENO=y
+CONFIG_XNU_ARMCPU_NO_PLATFORM_SLEEP=y
+"""
+
+
 def apply_replacements(path: Path, repls: list[tuple[str, str]], label: str) -> bool:
     """Apply exact 1:1 replacements idempotently; returns True if modified."""
     txt = path.read_text(encoding="utf-8")
@@ -560,6 +597,9 @@ def apply_replacements(path: Path, repls: list[tuple[str, str]], label: str) -> 
 def patch_gpu_sources(yudi_dev: Path, unixnu_dir: Path | None = None) -> None:
     apply_replacements(yudi_dev / "package" / "GpuPowerBoard.h", GPU_POWER_BOARD_REPLS, "GpuPowerBoard.h")
     apply_replacements(yudi_dev / "package" / "GpuPowerProbe.cpp", GPU_POWER_PROBE_REPLS, "GpuPowerProbe.cpp")
+    dcvs_h = yudi_dev / "package" / "GpuDcvsPolicy.h"
+    if dcvs_h.is_file():
+        apply_replacements(dcvs_h, GPU_DCVS_POLICY_REPLS, "GpuDcvsPolicy.h")
     if unixnu_dir is not None:
         vm_cpp = unixnu_dir / "drivers" / "Adreno740" / "NativeAdrenoVm.cpp"
         if vm_cpp.is_file():
@@ -591,6 +631,7 @@ def stage_device(
     linux_ath11k: Path | None,
     build_ath11k: bool = True,
     github_env: Path | None = None,
+    page_size: str = "4k",
 ) -> Path:
     yudi_dev = ws_root / "yudi-device"
     if yudi_dev.exists():
@@ -666,8 +707,16 @@ def stage_device(
     diag_py.chmod(diag_py.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     (yudi_dev / "feeds.toml").write_text(FEEDS_TOML, encoding="utf-8")
-    (yudi_dev / "board.toml").write_text(BOARD_TOML, encoding="utf-8")
+    board_txt = BOARD_TOML
+    if page_size == "16k":
+        board_txt = board_txt.replace(
+            'defconfig = "yudi_macos27_defconfig"',
+            'defconfig = "yudi_macos27_16k_defconfig"',
+            1,
+        )
+    (yudi_dev / "board.toml").write_text(board_txt, encoding="utf-8")
     (yudi_dev / "configs" / "yudi_macos27_defconfig").write_text(DEFCONFIG_TXT, encoding="utf-8")
+    (yudi_dev / "configs" / "yudi_macos27_16k_defconfig").write_text(DEFCONFIG_16K_TXT, encoding="utf-8")
 
     if build_ath11k:
         assert linux_ath11k is not None, "--linux-ath11k required when building YudiAth11k"
@@ -704,6 +753,7 @@ def main() -> int:
     ap.add_argument("--unixnu", type=Path, default=None)
     ap.add_argument("--linux-ath11k", type=Path, default=None)
     ap.add_argument("--skip-ath11k", action="store_true")
+    ap.add_argument("--page-size", choices=("4k", "16k"), default="4k")
     args = ap.parse_args()
 
     ws = args.ws_root.resolve()
@@ -716,6 +766,7 @@ def main() -> int:
         linux_ath11k=(args.linux_ath11k or ws / "linux-ath11k").resolve() if not args.skip_ath11k else None,
         build_ath11k=not args.skip_ath11k,
         github_env=Path(gh_env_str) if gh_env_str else None,
+        page_size=args.page_size,
     )
     return 0
 

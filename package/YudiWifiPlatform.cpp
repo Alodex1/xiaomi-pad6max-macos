@@ -20,6 +20,7 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
+#include <mach/vm_param.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
@@ -100,12 +101,15 @@ struct RawWin {
 
 bool openWin(RawWin &w, uint64_t pa, size_t bytes) {
     if (w.v) return true;
-    IODeviceMemory *m = IODeviceMemory::withRange(pa, bytes);
+    const uint64_t mask = static_cast<uint64_t>(PAGE_SIZE) - 1ull;
+    const uint64_t off = pa & mask;
+    const uint64_t span = (static_cast<uint64_t>(bytes) + off + mask) & ~mask;
+    IODeviceMemory *m = IODeviceMemory::withRange(pa - off, span);
     if (!m) return false;
     w.map = m->map(kIOMapAnywhere | kIOMapInhibitCache);
     m->release();
     w.n = bytes;
-    w.v = w.map ? reinterpret_cast<volatile uint8_t *>(w.map->getVirtualAddress()) : nullptr;
+    w.v = w.map ? reinterpret_cast<volatile uint8_t *>(w.map->getVirtualAddress() + off) : nullptr;
     return w.v != nullptr;
 }
 

@@ -9,6 +9,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
+#include <mach/vm_param.h>
 #include <libkern/libkern.h>
 #include <string.h>
 
@@ -28,10 +29,13 @@ struct Win {
     size_t len = 0;
 
     bool open(uint64_t pa, size_t n, IOOptionBits cache = kIOMapInhibitCache) {
-        IODeviceMemory *m = IODeviceMemory::withRange(pa, n);
+        const uint64_t mask = static_cast<uint64_t>(PAGE_SIZE) - 1ull;
+        const uint64_t off = pa & mask;
+        const uint64_t span = (static_cast<uint64_t>(n) + off + mask) & ~mask;
+        IODeviceMemory *m = IODeviceMemory::withRange(pa - off, span);
         map = m ? m->map(kIOMapAnywhere | cache) : nullptr;
         if (m) m->release();
-        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress()) : nullptr;
+        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress() + off) : nullptr;
         len = va ? n : 0;
         return va != nullptr;
     }
@@ -533,10 +537,13 @@ struct RawWin {
     volatile uint8_t *va;
     size_t len;
     bool open(uint64_t pa, size_t n, IOOptionBits cache = kIOMapInhibitCache) {
-        IODeviceMemory *m = IODeviceMemory::withRange(pa, n);
+        const uint64_t mask = static_cast<uint64_t>(PAGE_SIZE) - 1ull;
+        const uint64_t off = pa & mask;
+        const uint64_t span = (static_cast<uint64_t>(n) + off + mask) & ~mask;
+        IODeviceMemory *m = IODeviceMemory::withRange(pa - off, span);
         map = m ? m->map(kIOMapAnywhere | cache) : nullptr;
         if (m) m->release();
-        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress()) : nullptr;
+        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress() + off) : nullptr;
         len = va ? n : 0;
         return va != nullptr;
     }

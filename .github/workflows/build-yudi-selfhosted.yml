@@ -15,6 +15,13 @@ on:
         description: Optional label suffix for artifact filename
         type: string
         default: oss
+      page_size:
+        description: Kernel CPU page size (4k or 16k hybrid)
+        type: choice
+        options:
+          - 4k
+          - 16k
+        default: 4k
 
 permissions:
   contents: write
@@ -481,9 +488,24 @@ jobs:
             git -C linux-ath11k sparse-checkout set drivers/net/wireless/ath/ath11k drivers/bus/mhi drivers/soc/qcom lib include
           fi
 
+          PAGE_MODE="${{ inputs.page_size }}"
+          if [ "$PAGE_MODE" = "16k" ]; then
+            DEFCONFIG_NAME="yudi_macos27_16k_defconfig"
+            OUT_SUBDIR="yudi_macos27_16k"
+            HAL_PAGESIZE="16384"
+          else
+            DEFCONFIG_NAME="yudi_macos27_defconfig"
+            OUT_SUBDIR="yudi_macos27"
+            HAL_PAGESIZE="4096"
+          fi
+          echo "YUDI_PAGE_MODE=$PAGE_MODE" >> "$GITHUB_ENV"
+          echo "YUDI_DEFCONFIG=$DEFCONFIG_NAME" >> "$GITHUB_ENV"
+          echo "YUDI_OUT_SUBDIR=$OUT_SUBDIR" >> "$GITHUB_ENV"
+          echo "YUDI_HAL_PAGESIZE=$HAL_PAGESIZE" >> "$GITHUB_ENV"
+
           if [ "${{ inputs.clean_build }}" = "true" ]; then
-            echo "Clean build requested: removing cached XNU build tree..."
-            rm -rf UniXNU/out/yudi/macos-27.3-26C5035r/yudi_macos27/tree/build/xnu
+            echo "Clean build requested: removing cached XNU build tree ($OUT_SUBDIR)..."
+            rm -rf "UniXNU/out/yudi/macos-27.3-26C5035r/${OUT_SUBDIR}/tree/build/xnu"
           fi
 
           echo "Synced yudi-port-lab @ $(git -C yudi-port-lab rev-parse --short HEAD)"
@@ -514,14 +536,14 @@ jobs:
       - name: Stage yudi device definition and build YudiAth11k
         run: |
           set -euo pipefail
-          python3 "$WS_ROOT/yudi-port-lab/scripts/stage_yudi_device.py" --ws-root "$WS_ROOT"
+          python3 "$WS_ROOT/yudi-port-lab/scripts/stage_yudi_device.py" --ws-root "$WS_ROOT" --page-size "$YUDI_PAGE_MODE"
 
       - name: Configure, fetch feeds, and apply SM8475 patches
         run: |
           set -euo pipefail
           cd "$WS_ROOT/UniXNU"
           python3 "$WS_ROOT/yudi-port-lab/scripts/patch_unixnu_sm8475.py" --unixnu "$WS_ROOT/UniXNU" --mode pre-fetch
-          ./unixnu defconfig yudi_macos27_defconfig -D ../yudi-device --os macos-27
+          ./unixnu defconfig "$YUDI_DEFCONFIG" -D ../yudi-device --os macos-27
 
           # Fast-seed apple-oss-distributions/xnu (ac9718fb1af6) from pre-bundled 20 MB OSS git bundle via CDN mirrors
           XNU_DIR="out/feeds/xnu-3199e8bc"
@@ -601,10 +623,10 @@ jobs:
           cd "$WS_ROOT/UniXNU"
           # Force XNU version.c/version.o regeneration under LC_ALL=C so Darwin Kernel Version
           # always carries an English build date (prevents 1970-01-01 RTC fallback on zh_CN hosts!).
-          find out/yudi/macos-27.3-26C5035r/yudi_macos27/tree/build/xnu \( -name "version.c" -o -name "version.o" -o -name "vers.c" -o -name "vers.o" \) -delete 2>/dev/null || true
+          find "out/yudi/macos-27.3-26C5035r/${YUDI_OUT_SUBDIR}/tree/build/xnu" \( -name "version.c" -o -name "version.o" -o -name "vers.c" -o -name "vers.o" \) -delete 2>/dev/null || true
           if ! ./unixnu build kernel --os macos-27 --skip-prelink; then
             echo "=== BUILD FAILED: LAST 120 LINES OF LOGS ==="
-            for f in out/yudi/macos-27.3-26C5035r/yudi_macos27/logs/*.log; do
+            for f in "out/yudi/macos-27.3-26C5035r/${YUDI_OUT_SUBDIR}"/logs/*.log; do
               [ -f "$f" ] || continue
               echo "--- $f ---"
               tail -n 120 "$f"
@@ -618,7 +640,7 @@ jobs:
           set -euo pipefail
           cd "$WS_ROOT"
           rm -rf artifacts && mkdir -p artifacts
-          OUT_DIR="UniXNU/out/yudi/macos-27.3-26C5035r/yudi_macos27"
+          OUT_DIR="UniXNU/out/yudi/macos-27.3-26C5035r/${YUDI_OUT_SUBDIR}"
           find "$OUT_DIR" -maxdepth 6 \( -name "mach.development.bcm2837.unstripped.noctf" -o -name "xnu-inputs.json" \) -type f -print0 \
             | xargs -0 -I{} cp -v "{}" artifacts/
 
@@ -645,11 +667,11 @@ jobs:
           p.write_text(t_norm.replace(old, new, 1), encoding="utf-8")
           print("Patched ShengAudioPlugIn.c with responsive perceptual volume curve (-26..0 dB, s^0.55)")
           PYVOL
-            UNIXNU_PAGE_SIZE=4096 python3 UniXNU-sheng/scripts/build-sheng-audio-hal.py artifacts/audio-hal arm64e-apple-macos27.0
+            UNIXNU_PAGE_SIZE="$YUDI_HAL_PAGESIZE" python3 UniXNU-sheng/scripts/build-sheng-audio-hal.py artifacts/audio-hal arm64e-apple-macos27.0
             git -C UniXNU-sheng checkout -- hal/ShengAudioPlugIn.c || true
           fi
 
-          # Build YudiStats v3.5 directly on M1 Pro (2s, zero cloud queue)
+          # Build YudiStats v3.9 directly on M1 Pro (2s, zero cloud queue)
           if [ -f "yudi-port-lab/tools/YudiStatsV3.swift" ]; then
             mkdir -p artifacts/YudiStats.app/Contents/MacOS
             swiftc -O -target arm64-apple-macos15.0 \
@@ -664,13 +686,13 @@ jobs:
             <key>CFBundleIdentifier</key><string>com.yudi.YudiStats</string>
             <key>CFBundleName</key><string>YudiStats</string>
             <key>CFBundleExecutable</key><string>YudiStats</string>
-            <key>CFBundleVersion</key><string>3.6</string>
-            <key>CFBundleShortVersionString</key><string>3.6</string>
+            <key>CFBundleVersion</key><string>3.9</string>
+            <key>CFBundleShortVersionString</key><string>3.9</string>
             <key>LSUIElement</key><true/>
           </dict>
           </plist>
           PLIST
-              codesign --force --sign - artifacts/YudiStats.app || true
+              codesign --force --sign - --pagesize "$YUDI_HAL_PAGESIZE" artifacts/YudiStats.app/Contents/MacOS/YudiStats 2>/dev/null || codesign --force --sign - artifacts/YudiStats.app || true
             fi
           fi
 
