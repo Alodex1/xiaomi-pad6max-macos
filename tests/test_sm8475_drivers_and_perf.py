@@ -275,6 +275,11 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("kSlpiItemIn  = 481u", slpi_h)
         self.assertIn("kSlpiItemOut = 430u", slpi_h)
         self.assertIn("slpiCopyToDevice(", slpi_h)
+        self.assertIn("kSlpiPortAls", slpi_h)
+        self.assertIn("kSlpiPortAccel", slpi_h)
+        self.assertIn("YudiAlsMlux", slpi_h)
+        self.assertIn("YudiOrientationDeg", slpi_h)
+        self.assertIn("slpiPublishRegistry()", slpi_h)
         run_host_c(
             r'''
             #include <assert.h>

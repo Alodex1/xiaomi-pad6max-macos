@@ -7,10 +7,12 @@
 #ifndef YUDI_SLPI_H
 #define YUDI_SLPI_H
 
+#include <IOKit/IOPlatformExpert.h>
+#include <libkern/c++/OSNumber.h>
+
 extern "C" {
 #include "QcomQrtr.h"
 #include "YudiQshAls.h"
-#include "YudiTftpQrtr.h"
 volatile int32_t native_slpi_stats[16];
 /* [0] stage (0 idle, 1 part, 2 fw, 3 smp2p, 4 rails, 5 loaded, 6 started, 7 ready, 8 glink, 9 qrtr,
  *            10 svc400, 11 suid_req, 12 streaming, <0 error stage),
@@ -34,7 +36,9 @@ constexpr uint16_t kSlpiItemIn  = 481u;   /* 0x1e1 smp2p-dsps IN (first cell of 
 constexpr uint16_t kSlpiItemOut = 430u;   /* 0x1ae smp2p-dsps OUT (second cell of qcom,smem) */
 constexpr uint16_t kSlpiItemCrash = 424u; /* sm8450_slpi_resource crash_reason_smem */
 constexpr uint32_t kSlpiIpccClient = 4u;  /* IPCC client 4 (dsps/slpi) */
-constexpr uint32_t kSlpiQrtrPort = 0x4010u;
+/* Each QRTR source port is a separate SNS_CLIENT_SVC (400) connection; keep ALS and Accel isolated. */
+constexpr uint32_t kSlpiPortAls   = 0x4010u;
+constexpr uint32_t kSlpiPortAccel = 0x4011u;
 
 static volatile uint32_t gSlpiStartReq = 0;
 static bool gSlpiBooted = false;
@@ -49,13 +53,18 @@ static QcomGlinkChannel *gSlpiIpcrtr = nullptr;
 static uint8_t *gSlpiRxBuf = nullptr;
 static Image gSlpiImage = {}; /* kept off kernel stack (QcomMdtImage is multi-KiB!) */
 static QcomQrtr gSlpiQrtr = {};
-static QcomTftpServer gSlpiTftp = {};
 static uint16_t gSlpiQmiTxn = 0;
 static uint32_t gSlpiSvc400Node = 0, gSlpiSvc400Port = 0;
 static bool gSlpiSvc400Up = false;
 static QshSuid gSlpiAlsSuid = {}, gSlpiAccelSuid = {};
 static bool gSlpiHasAls = false, gSlpiHasAccel = false;
 static bool gSlpiAlsEnabled = false, gSlpiAccelEnabled = false;
+static bool gSlpiAutoChecked = false;
+static unsigned gSlpiAutoMode = 0;
+static uint64_t gSlpiAutoBaseNs = 0;
+static uint64_t gSlpiAutoLastProbeNs = 0;
+static uint64_t gSlpiLastPubNs = 0;
+static int32_t gSlpiPubCache[8] = {-999, -1, -1, 0, 0, 0, -999, -1};
 
 static void slpiNote(const char *prefix, const char *txt) {
     size_t at = 0;
@@ -157,33 +166,33 @@ static int slpiQrtrSendRaw(void *, const uint8_t *pkt, uint32_t len) {
     return rc == QcomGlinkOk ? 0 : -1;
 }
 
-static int slpiSendPb(const uint8_t *pb, size_t pb_len) {
+static int slpiSendPb(uint32_t local_port, const uint8_t *pb, size_t pb_len) {
     if (!gSlpiSvc400Up || !pb || !pb_len || pb_len > 360u) return -1;
     uint8_t qmi[384];
     const size_t qlen = qsh_qmi_encode_sns_req(qmi, sizeof(qmi), ++gSlpiQmiTxn, pb, (uint16_t)pb_len);
     if (!qlen) return -1;
-    return qcom_qrtr_send_data(&gSlpiQrtr, kSlpiQrtrPort, gSlpiSvc400Node, gSlpiSvc400Port, qmi, (uint32_t)qlen);
+    return qcom_qrtr_send_data(&gSlpiQrtr, local_port, gSlpiSvc400Node, gSlpiSvc400Port, qmi, (uint32_t)qlen);
 }
 
 static void slpiQuerySensors() {
     uint8_t pb[160];
     size_t n = qsh_pb_encode_suid_lookup_ex(pb, sizeof(pb), "ambient_light", 0,
-                                            QSH_CLIENT_PROC_APSS, QSH_DELIVERY_NO_WAKEUP);
-    if (n) (void)slpiSendPb(pb, n);
+                                            QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP);
+    if (n) (void)slpiSendPb(kSlpiPortAls, pb, n);
     n = qsh_pb_encode_suid_lookup_ex(pb, sizeof(pb), "accel", 0,
-                                     QSH_CLIENT_PROC_APSS, QSH_DELIVERY_NO_WAKEUP);
-    if (n) (void)slpiSendPb(pb, n);
+                                     QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP);
+    if (n) (void)slpiSendPb(kSlpiPortAccel, pb, n);
     if (native_slpi_stats[0] < 11) native_slpi_stats[0] = 11;
 }
 
-static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, const uint8_t *data, uint32_t length) {
+static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t port, uint32_t, uint32_t, const uint8_t *data, uint32_t length) {
     static int gRespCnt = 0;
     if (!data || !length) return;
     if (data[0] == QSH_QMI_TYPE_RESP) {
         uint32_t res_err = 0;
         if (qsh_qmi_extract_resp_err(data, length, &res_err) == 0) {
             native_slpi_accel[7] = (int32_t)res_err;
-            if (++gRespCnt <= 10) IOLog("[YUDI-SLPI] qmi_resp#%d res_err=0x%x\n", gRespCnt, res_err);
+            if (++gRespCnt <= 12) IOLog("[YUDI-SLPI] qmi_resp#%d port=0x%x res_err=0x%x\n", gRespCnt, port, res_err);
         }
         return;
     }
@@ -196,9 +205,9 @@ static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, cons
 
     QshEventParsed ev;
     const int prc = qsh_pb_parse_client_event(pb, pb_len, &ev);
-    if (native_slpi_stats[15] <= 16) {
-        IOLog("[YUDI-SLPI] ind#%d pb=%zu prc=%d ev=%u msg=%u src=0x%08x suids=%u dt='%s' err=%u has_s=%d has_d=%d dc=%u\n",
-              native_slpi_stats[15], pb_len, prc, ev.ev_count, ev.last_msg_id, (uint32_t)ev.src_suid.low,
+    if (native_slpi_stats[15] <= 24) {
+        IOLog("[YUDI-SLPI] ind#%d port=0x%x pb=%zu prc=%d ev=%u msg=%u src=0x%08x suids=%u dt='%s' err=%u has_s=%d has_d=%d dc=%u\n",
+              native_slpi_stats[15], port, pb_len, prc, ev.ev_count, ev.last_msg_id, (uint32_t)ev.src_suid.low,
               ev.suid_count, ev.suid_data_type, ev.error_code, ev.has_suid_resp, ev.has_sensor_data, ev.data_count);
     }
     if (prc != 0) return;
@@ -208,23 +217,23 @@ static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, cons
             gSlpiAlsSuid = ev.found_suid;
             gSlpiHasAls = true;
             native_slpi_accel[5] = 1;
-            IOLog("[YUDI-SLPI] ALS SUID FOUND! lo=0x%llx hi=0x%llx -> enabling (APSS+WAKEUP)!\n",
-                  (unsigned long long)gSlpiAlsSuid.low, (unsigned long long)gSlpiAlsSuid.high);
+            IOLog("[YUDI-SLPI] ALS SUID FOUND! lo=0x%llx hi=0x%llx -> enabling on port 0x%x!\n",
+                  (unsigned long long)gSlpiAlsSuid.low, (unsigned long long)gSlpiAlsSuid.high, kSlpiPortAls);
             uint8_t req[128];
             size_t n = qsh_pb_encode_client_req_ex(req, sizeof(req), gSlpiAlsSuid, QSH_MSGID_STD_ON_CHANGE_CFG,
                                                    QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP, nullptr, 0u);
-            if (n && slpiSendPb(req, n) == 0) gSlpiAlsEnabled = true;
+            if (n && slpiSendPb(kSlpiPortAls, req, n) == 0) gSlpiAlsEnabled = true;
         } else if (!strcmp(ev.suid_data_type, "accel") && (ev.found_suid.low || ev.found_suid.high) && !gSlpiHasAccel) {
             gSlpiAccelSuid = ev.found_suid;
             gSlpiHasAccel = true;
             native_slpi_accel[6] = 1;
-            IOLog("[YUDI-SLPI] ACCEL SUID FOUND! lo=0x%llx hi=0x%llx -> enabling 10Hz (APSS+WAKEUP)!\n",
-                  (unsigned long long)gSlpiAccelSuid.low, (unsigned long long)gSlpiAccelSuid.high);
+            IOLog("[YUDI-SLPI] ACCEL SUID FOUND! lo=0x%llx hi=0x%llx -> enabling 10Hz on port 0x%x!\n",
+                  (unsigned long long)gSlpiAccelSuid.low, (unsigned long long)gSlpiAccelSuid.high, kSlpiPortAccel);
             uint8_t req[128];
             const size_t n = qsh_pb_encode_sensor_cfg_ex(req, sizeof(req), gSlpiAccelSuid,
                                                          0x41200000u /* 10.0f Hz */,
                                                          QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP);
-            if (n && slpiSendPb(req, n) == 0) gSlpiAccelEnabled = true;
+            if (n && slpiSendPb(kSlpiPortAccel, req, n) == 0) gSlpiAccelEnabled = true;
         }
         return;
     }
@@ -301,19 +310,13 @@ static void slpiScanQrtrServices() {
     }
 }
 
-static uint32_t slpiLe32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static void slpiTftpLogCb(void *, const char *op, const char *path, uint32_t a, uint32_t b) {
-    IOLog("[YUDI-SLPI-TFTP] %s '%s' (%u,%u)\n", op ? op : "?", path ? path : "", a, b);
-}
+constexpr uint32_t kSlpiMaxCfgFileSz = 65536u;
 
 static void slpiTftpFreeCb(void *, uint8_t *buf) {
     if (!buf) return;
     /* Header word stored 16 bytes before returned pointer holds total allocation size. */
     uint32_t *hdr = reinterpret_cast<uint32_t *>(buf - 16);
-    if (hdr[0] == 0x59535446u && hdr[1] >= 16u && hdr[1] <= QCOM_TFTP_MAX_FILE_SZ + 32u) {
+    if (hdr[0] == 0x59535446u && hdr[1] >= 16u && hdr[1] <= kSlpiMaxCfgFileSz + 32u) {
         const size_t total = hdr[1];
         hdr[0] = 0;
         IOFreeData(hdr, total);
@@ -335,7 +338,7 @@ static int slpiTftpReadVfsFile(const char *path, uint8_t **out_buf, uint32_t *ou
     void *h = nullptr;
     uint64_t fsz = 0;
     if (sheng_fw_open(path, &h, &fsz) != 0 || !h) return -1;
-    if (fsz > QCOM_TFTP_MAX_FILE_SZ) { sheng_fw_close(h); return -1; }
+    if (fsz > kSlpiMaxCfgFileSz) { sheng_fw_close(h); return -1; }
     uint8_t *buf = slpiTftpAlloc((uint32_t)fsz);
     if (!buf) { sheng_fw_close(h); return -1; }
     const int rc = (fsz > 0) ? sheng_fw_read(h, 0, buf, (size_t)fsz) : 0;
@@ -353,7 +356,7 @@ static int slpiTftpReadCb(void *, const char *req_path, uint8_t **out_buf, uint3
     const char *base = p;
     for (const char *q = p; *q; ++q) if (*q == '/' || *q == '\\') base = q + 1;
 
-    // 1. Virtual SM8475 (yudi) /sys/devices/soc0 metadata (soc_id=531, hw_platform=MTP).
+    /* 1. Virtual SM8475 (yudi) /sys/devices/soc0 metadata (soc_id=531, hw_platform=MTP). */
     static const struct { const char *name; const char *val; } kSoc0[] = {
         {"hw_platform", "MTP\n"},
         {"platform_subtype", "Unknown\n"},
@@ -373,7 +376,7 @@ static int slpiTftpReadCb(void *, const char *req_path, uint8_t **out_buf, uint3
         }
     }
 
-    // 2. Try staged stock yudi sensor configs on macOS Data volume (/Users/yudi/.yudi-sensors).
+    /* 2. Try staged stock yudi sensor configs on macOS Data volume (/Users/yudi/.yudi-sensors). */
     if (!base[0]) return -1;
     for (const char *q = req_path; q[0] && q[1]; ++q) {
         if (q[0] == '.' && q[1] == '.') return -1;
@@ -386,9 +389,39 @@ static int slpiTftpReadCb(void *, const char *req_path, uint8_t **out_buf, uint3
     return -1;
 }
 
-static void slpiTftpRx(void *, QcomQrtr *, uint32_t port, uint32_t node, uint32_t from_port,
-                       const uint8_t *data, uint32_t length) {
-    qcom_tftp_on_packet(&gSlpiTftp, port, node, from_port, data, length);
+static void slpiSetIoregI64(IOPlatformExpert *pe, const char *key, int64_t val) {
+    OSNumber *n = OSNumber::withNumber((unsigned long long)val, 64);
+    if (n) {
+        pe->setProperty(key, n);
+        n->release();
+    }
+}
+
+static void slpiPublishRegistry() {
+    uint64_t nowNs = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+    if (gSlpiLastPubNs && (nowNs - gSlpiLastPubNs) < 250000000ULL) return; /* <= 4 Hz */
+    IOPlatformExpert *pe = IOService::getPlatform();
+    if (!pe) return;
+    const int32_t cur[8] = {
+        native_slpi_stats[0], native_slpi_stats[10], native_slpi_stats[11],
+        native_slpi_accel[0], native_slpi_accel[1], native_slpi_accel[2],
+        native_slpi_accel[3], native_slpi_accel[4]
+    };
+    static const char *const kKeys[8] = {
+        "YudiSlpiStage", "YudiAlsMlux", "YudiAlsSamples",
+        "YudiAccelX", "YudiAccelY", "YudiAccelZ",
+        "YudiOrientationDeg", "YudiAccelSamples"
+    };
+    bool any = false;
+    for (unsigned i = 0; i < 8u; ++i) {
+        if (cur[i] != gSlpiPubCache[i]) {
+            slpiSetIoregI64(pe, kKeys[i], (int64_t)cur[i]);
+            gSlpiPubCache[i] = cur[i];
+            any = true;
+        }
+    }
+    if (any) gSlpiLastPubNs = nowNs;
 }
 
 }  // namespace
@@ -403,16 +436,6 @@ static void slpiIpcrtrState(void *, QcomGlinkChannel *, int up) {
 
 static void slpiIpcrtrRx(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length) {
     native_slpi_stats[8] = native_slpi_stats[8] + 1;
-    if (data && length >= QCOM_QRTR_HEADER && slpiLe32(data) == 1u && slpiLe32(data + 4) == QCOM_QRTR_DATA) {
-        const uint32_t src_node = slpiLe32(data + 8);
-        const uint32_t src_port = slpiLe32(data + 12);
-        const uint32_t pay_len  = slpiLe32(data + 20);
-        const uint32_t dst_port = slpiLe32(data + 28);
-        if (dst_port >= QCOM_TFTP_PORT_MIN && dst_port <= QCOM_TFTP_PORT_MAX &&
-            QCOM_QRTR_HEADER + pay_len <= length) {
-            qcom_tftp_on_packet(&gSlpiTftp, dst_port, src_node, src_port, data + QCOM_QRTR_HEADER, pay_len);
-        }
-    }
     (void)qcom_qrtr_receive(&gSlpiQrtr, data, length);
     slpiScanQrtrServices();
 }
@@ -643,11 +666,9 @@ static void slpiBringUp() {
     if (!gSlpiRxBuf) { slpiFail(8, -12); return; }
 
     qcom_qrtr_init(&gSlpiQrtr, 1u, slpiQrtrSendRaw, nullptr);
-    qcom_tftp_init(&gSlpiTftp, &gSlpiQrtr, slpiTftpReadCb, slpiTftpFreeCb, slpiTftpLogCb, nullptr);
     (void)qcom_qrtr_add_service(&gSlpiQrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, 0x4000u, slpiQrtrServlocRx, nullptr);
-    (void)qcom_qrtr_add_service(&gSlpiQrtr, 0u, 0u, kSlpiQrtrPort, slpiQrtrSnsRx, nullptr);
-    (void)qcom_qrtr_add_service(&gSlpiQrtr, QCOM_TFTP_SVC_ID, 0x0201u, QCOM_TFTP_LISTEN_PORT2, slpiTftpRx, nullptr);
-    (void)qcom_qrtr_add_service(&gSlpiQrtr, QCOM_TFTP_SVC_ID, 0x0002u, QCOM_TFTP_LISTEN_PORT2 + 1u, slpiTftpRx, nullptr);
+    (void)qcom_qrtr_add_service(&gSlpiQrtr, 0u, 0u, kSlpiPortAls, slpiQrtrSnsRx, nullptr);
+    (void)qcom_qrtr_add_service(&gSlpiQrtr, 0u, 0u, kSlpiPortAccel, slpiQrtrSnsRx, nullptr);
 
     static const QcomGlinkClient kGlue = {slpiIpcrtrState, slpiIpcrtrRx};
     gSlpiIpcrtr = qcom_glink_channel(&gSlpiGlink, "IPCRTR", 0x4400u, 4u, gSlpiRxBuf, &kGlue, nullptr, 1);
@@ -659,6 +680,28 @@ static void slpiBringUp() {
 }
 
 static void yudi_slpi_tick() {
+    if (!gSlpiAutoChecked && native_adsp_stats[0] >= 12) {
+        gSlpiAutoChecked = true;
+        PE_parse_boot_argn("slpi", &gSlpiAutoMode, sizeof(gSlpiAutoMode));
+        absolutetime_to_nanoseconds(mach_absolute_time(), &gSlpiAutoBaseNs);
+    }
+    if (gSlpiAutoMode >= 1u && !gSlpiBooted && !__atomic_load_n(&gSlpiStartReq, __ATOMIC_ACQUIRE)) {
+        uint64_t nowNs = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+        const uint64_t elapsedNs = nowNs - gSlpiAutoBaseNs;
+        if (elapsedNs > 45000000000ULL) {
+            gSlpiAutoMode = 0; /* stop probing if Data volume configs were never staged */
+        } else if (elapsedNs >= 5000000000ULL && (nowNs - gSlpiAutoLastProbeNs) >= 500000000ULL) {
+            gSlpiAutoLastProbeNs = nowNs;
+            void *h = nullptr;
+            uint64_t fsz = 0;
+            if (sheng_fw_open("/Users/yudi/.yudi-sensors/sns_reg_config", &h, &fsz) == 0 && h) {
+                sheng_fw_close(h);
+                IOLog("[YUDI-SLPI] auto-start (slpi=%u): Data volume sensor configs ready -> launching SLPI\n", gSlpiAutoMode);
+                __atomic_store_n(&gSlpiStartReq, 1u, __ATOMIC_RELEASE);
+            }
+        }
+    }
     if (__atomic_load_n(&gSlpiStartReq, __ATOMIC_ACQUIRE) && !gSlpiBooted) {
         gSlpiBooted = true;
         slpiBringUp();
@@ -667,6 +710,7 @@ static void yudi_slpi_tick() {
         slpiServiceSmp2p();
         slpiServiceGlink();
         slpiFrpcTick();
+        slpiPublishRegistry();
     }
 }
 
