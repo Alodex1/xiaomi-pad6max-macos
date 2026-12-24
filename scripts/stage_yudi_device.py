@@ -595,6 +595,67 @@ static int unixnu_prev_log SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_prev_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_prev_log, "S",
             "Previous run UFS boot/panic log snapshot");
+
+extern volatile int sheng_launchd_view_status __attribute__((weak_import));
+extern volatile int sheng_launchd_view_served __attribute__((weak_import));
+extern volatile int sheng_launchd_view_labels __attribute__((weak_import));
+extern volatile int sheng_launchd_user_files __attribute__((weak_import));
+static int unixnu_launchd_lists SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_launchd_view_status) return ENOTSUP;
+  char text[96];
+  const int len = snprintf(text, sizeof(text), "error=%d served=%d labels=%d user_files=%d",
+                           sheng_launchd_view_status, sheng_launchd_view_served,
+                           sheng_launchd_view_labels, sheng_launchd_user_files);
+  return SYSCTL_OUT(req, text, (size_t)len + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_launchd_lists, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_launchd_lists, "A",
+            "launchd RemovableServices view status and disabled label counts");
+
+extern int sheng_cpufreq_snapshot_text(char *buf, size_t cap) __attribute__((weak_import));
+extern volatile uint32_t native_gpu_perf_vote[2] __attribute__((weak_import));
+extern volatile uint32_t native_gpu_dcvs[6] __attribute__((weak_import));
+extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
+extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
+static int yudi_telemetry SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  char *buf = IOMallocData(2048);
+  if (!buf) return ENOMEM;
+  size_t off = 0;
+  if (&native_thermal_now && &native_thermal_info) {
+    int n = snprintf(buf + off, 2048 - off,
+                     "thermal st=%u samp=%u d0=%d d1=%d d2=%d cpuss=%d gpu=%d other=%d\\n",
+                     native_thermal_info[0], native_thermal_info[1],
+                     native_thermal_now[0], native_thermal_now[1], native_thermal_now[2],
+                     native_thermal_now[3], native_thermal_now[4], native_thermal_now[6]);
+    if (n > 0 && (size_t)n < 2048 - off) off += (size_t)n;
+  }
+  if (&native_gpu_perf_vote) {
+    static const uint32_t kMHz[12] = {0, 220, 317, 439, 515, 580, 645, 710, 765, 815, 862, 900};
+    const uint32_t opp = native_gpu_perf_vote[0];
+    const uint32_t dcvs_on = &native_gpu_dcvs ? native_gpu_dcvs[0] : 0u;
+    const uint32_t dcvs_lvl = &native_gpu_dcvs ? native_gpu_dcvs[1] : opp;
+    const uint32_t dcvs_busy = &native_gpu_dcvs ? native_gpu_dcvs[4] : 0u;
+    const uint32_t mhz = (dcvs_lvl < 12u) ? kMHz[dcvs_lvl] : 0u;
+    int n = snprintf(buf + off, 2048 - off,
+                     "gpu opp=%u bw=%u dcvs_on=%u dcvs_lvl=%u mhz=%u busy=%u\\n",
+                     opp, native_gpu_perf_vote[1], dcvs_on, dcvs_lvl, mhz, dcvs_busy);
+    if (n > 0 && (size_t)n < 2048 - off) off += (size_t)n;
+  }
+  if (&sheng_cpufreq_snapshot_text) {
+    int n = sheng_cpufreq_snapshot_text(buf + off, 2048 - off);
+    if (n > 0) {
+      size_t used = strlen(buf + off);
+      off += used;
+    }
+  }
+  buf[off < 2048 ? off : 2047] = 0;
+  int err = SYSCTL_OUT(req, buf, off + 1);
+  IOFreeData(buf, 2048);
+  return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, yudi_telemetry, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, yudi_telemetry, "A",
+            "SM8475 live TSENS thermal (CPU/GPU/SoC mC), Adreno 730 DCVS, and EPSS CPU cluster clocks");
 """
 
 DIAG_STUBS_PY = """\
@@ -871,6 +932,13 @@ def stage_device(
     series = yudi_dev / "patches" / "xnu-12377" / "series"
     if series.is_file():
         lines = [ln for ln in series.read_text().splitlines() if "sheng-wifi-association-event.patch" not in ln]
+        # Copy yudi's board-level XNU patches (e.g. sheng-launchd-removable-view.patch from UniXNU-sheng#296)
+        yudi_xnu_patches = yudi_lab / "patches" / "xnu-12377"
+        if yudi_xnu_patches.is_dir():
+            for pf in sorted(yudi_xnu_patches.glob("*.patch")):
+                shutil.copy2(pf, yudi_dev / "patches" / "xnu-12377" / pf.name)
+                if pf.name not in lines:
+                    lines.append(pf.name)
         series.write_text("\n".join(lines) + "\n")
 
     # Backport upstream UniXNU-sheng c04659c8: guard 4K-only stack.c ptoa(3) alignment padding
@@ -933,7 +1001,7 @@ def stage_device(
     for pat in ("Yudi*.c", "Yudi*.cpp", "Yudi*.h"):
         for f in pkg_src.glob(pat):
             shutil.copy2(f, yudi_dev / "package" / f.name)
-    for extra in ("AksDiagExport.h", "FairPlayIdentity.cpp", "FairPlayIdentity.h", "BootWatchdogPolicy.c"):
+    for extra in ("AksDiagExport.h", "FairPlayIdentity.cpp", "FairPlayIdentity.h", "BootWatchdogPolicy.c", "LaunchdJobLists.h"):
         shutil.copy2(pkg_src / extra, yudi_dev / "package" / extra)
 
     shutil.copytree(yudi_lab / "drivers" / "YudiAth11k", yudi_dev / "drivers" / "YudiAth11k", dirs_exist_ok=True)

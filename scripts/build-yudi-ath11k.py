@@ -250,6 +250,13 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
     assert status_old in sta, 'nw_sta.c missing nw_wifi_status_get anchor'
     sta = sta.replace(status_old, status_new, 1)
 
+    # Raise TX software queue cap from 128 -> 512 packets to eliminate transmit refused (-2) drops
+    # during sustained high-speed LAN/TCP uploads (e.g. 10 MB HTTP/SCP uploads).
+    txq_old = 'if (g_txq_n >= 128) return -2;'
+    txq_new = 'if (g_txq_n >= 512) return -2;'
+    assert txq_old in sta, 'nw_sta.c missing g_txq_n >= 128 cap anchor'
+    sta = sta.replace(txq_old, txq_new, 1)
+
     # Linux v7.0 ath11k implements .bss_info_changed (NOT .link_info_changed or .vif_cfg_changed,
     # which are ath12k MLO-only ops and NULL in ath11k_ops -> EL1 NULL jump panic on join!).
     # Keep IE_MAX=384 matching upstream Ath12kWifi (raising IE_MAX to 1024 caused ath11k

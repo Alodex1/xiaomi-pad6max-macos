@@ -7,6 +7,8 @@ and self-hosted M1 Pro (`build-yudi-selfhosted.yml`) workflows.
 from __future__ import annotations
 
 import argparse
+import shutil
+import subprocess
 from pathlib import Path
 
 
@@ -382,6 +384,72 @@ def patch_outside_window_cache_sync(unixnu: Path) -> None:
                 print(f"Patched cached {caches_c} (UniXNU PR #388 by-address cache sync)")
 
 
+def patch_apple_keystore_pr10(unixnu: Path) -> None:
+    """Apply upstream UniXNU/AppleKeyStoreState PR #10 (macOS 27.3 keybag passcode + cku/dku classes).
+
+    Fixes `mapProtectionClass()` missing class 10 (cku) and 11 (dku) and mis-mapped 7..9,
+    selector 9 scalar passcode copyin, selector 42 ACM handle guard, and uptime backoff deadline
+    so macOS 27.3 Apple Account & App Store sign-in succeed with `aks-keybag=1`.
+    """
+    aks_dir = unixnu / "drivers" / "AppleKeyStoreState"
+    kb_h = aks_dir / "NativeKeyStoreKeybag.h"
+    if not kb_h.is_file():
+        return
+    if "AfterFirstUnlock (3, 7, 10)" in kb_h.read_text(encoding="utf-8"):
+        return
+    patch_file = Path(__file__).resolve().parents[1] / "patches" / "applekeystore" / "01-pr10-macos27-keybag-passcode-classes.patch"
+    assert patch_file.is_file(), f"Missing AKS PR #10 patch: {patch_file}"
+    subprocess.run(["git", "-C", str(aks_dir), "apply", str(patch_file)], check=True)
+    # Invalidate cached AppleKeyStoreState archive under out/ so incremental builds recompile it.
+    out_dir = unixnu / "out"
+    if out_dir.is_dir():
+        for arc in out_dir.rglob("libAppleKeyStoreState.a"):
+            shutil.rmtree(arc.parent, ignore_errors=True)
+            print(f"Cleared cached AKS archive dir {arc.parent}")
+    print(f"Patched {aks_dir} with AppleKeyStoreState PR #10 (keyclass 6..12 + sel 9/42)")
+
+
+def patch_launchd_removable_view(unixnu: Path) -> None:
+    """Idempotently patch cached bsd/vfs/vfs_syscalls.c for incremental builds (UniXNU-sheng#296)."""
+    out_dir = unixnu / "out"
+    if not out_dir.is_dir():
+        return
+    old = (
+        "open_nocancel(__unused proc_t p, struct open_nocancel_args *uap,\n"
+        "    int32_t *retval)\n"
+        "{\n"
+        "\treturn openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
+        "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval, NULL, NULL);\n"
+        "}"
+    )
+    new = (
+        "open_nocancel(__unused proc_t p, struct open_nocancel_args *uap,\n"
+        "    int32_t *retval)\n"
+        "{\n"
+        "#if XNU_TARGET_OS_OSX\n"
+        "\t/* The board's copy of launchd's list of jobs that may be disabled, for pid 1 alone. When it cannot be opened, Apple's is. */\n"
+        "\textern const char *sheng_launchd_open_view(user_addr_t) __attribute__((weak_import));\n"
+        "\tif (proc_getpid(p) == 1 && (uap->flags & O_ACCMODE) == O_RDONLY && sheng_launchd_open_view) {\n"
+        "\t\tconst char *view = sheng_launchd_open_view(uap->path);\n"
+        "\t\tif (view && !openat_internal(vfs_context_current(), CAST_USER_ADDR_T(view), uap->flags, 0, AT_FDCWD,\n"
+        "\t\t    UIO_SYSSPACE, retval, NULL, NULL)) {\n"
+        "\t\t\treturn 0;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\treturn openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
+        "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval, NULL, NULL);\n"
+        "}"
+    )
+    for vfs_c in out_dir.rglob("bsd/vfs/vfs_syscalls.c"):
+        txt = vfs_c.read_text(encoding="utf-8")
+        if "sheng_launchd_open_view" in txt:
+            continue
+        if old in txt:
+            vfs_c.write_text(txt.replace(old, new, 1), encoding="utf-8")
+            print(f"Patched cached {vfs_c} (UniXNU-sheng#296 launchd removable view)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--unixnu", type=Path, default=Path.cwd())
@@ -392,11 +460,14 @@ def main() -> int:
     if args.mode in ("pre-fetch", "all"):
         patch_profile_toml(unixnu)
         patch_outside_window_cache_sync(unixnu)
+        patch_apple_keystore_pr10(unixnu)
     if args.mode in ("post-fetch", "all"):
         patch_native_ufs_and_smmu(unixnu)
         patch_adreno_and_gmu(unixnu)
         patch_bootstrap_and_sectalign(unixnu)
         patch_outside_window_cache_sync(unixnu)
+        patch_apple_keystore_pr10(unixnu)
+        patch_launchd_removable_view(unixnu)
         patch_prepare_xnu_source_mirrors(unixnu)
     print(f"SM8475 UniXNU patches ({args.mode}) complete.")
     return 0

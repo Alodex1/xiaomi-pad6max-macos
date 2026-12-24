@@ -114,6 +114,11 @@ def main() -> int:
         help="Delete partially-occluded-display and has-round-cornered-mac-display from /product",
     )
     ap.add_argument(
+        "--no-camera-housing",
+        action="store_true",
+        help="Remove notch/round-corner keys AND set /product/artwork-device-subtype=0 (keeps Mac17,11 Wi-Fi/identity intact)",
+    )
+    ap.add_argument(
         "--model",
         type=str,
         default=None,
@@ -146,12 +151,15 @@ def main() -> int:
             raise SystemExit(f"FAIL: round-trip mismatch ({len(rebuilt)} vs {len(raw)} bytes)")
         print(f"OK: lossless round-trip verified ({len(raw)} bytes)")
 
-    if args.remove_notch:
+    if args.remove_notch or args.no_camera_housing:
         product = root.find("/product")
         if product is None:
             raise SystemExit("ERROR: /product node not found in ADT")
         removed = [p for p in NOTCH_PROPERTIES if product.delete_property(p)]
         print(f"Removed from /product: {removed}")
+        if args.no_camera_housing:
+            product.set_property("artwork-device-subtype", struct.pack("<I", 0))
+            print("Set /product/artwork-device-subtype -> 0")
 
     if args.model:
         raw_model = args.model.encode("ascii") + b"\x00"
