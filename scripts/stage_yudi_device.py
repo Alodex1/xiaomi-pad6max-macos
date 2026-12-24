@@ -1064,10 +1064,15 @@ def stage_device(
         ("package/WifiNet.cpp", 'constexpr unsigned kTxLimit = 256, kTxBatch = 32;\nstatic_assert(kTxLimit * 2000 <= 512 * 1024, "frame credits fit the byte limit");', 'constexpr unsigned kTxLimit = 512, kTxBatch = 64;\nstatic_assert(kTxLimit * 2000 <= 1024 * 1024, "frame credits fit the byte limit");'),
         (
             "package/WifiNet.cpp",
+            'extern "C" unsigned sheng_receive_ethernet_batch(mbuf_t packets);',
+            'extern "C" unsigned sheng_receive_ethernet_batch(mbuf_t packets);\n'
+            'extern "C" int nw_wifi_take_rx_csum_valid(void) __attribute__((weak_import));',
+        ),
+        (
+            "package/WifiNet.cpp",
             '  const uint8_t *frame = static_cast<const uint8_t *>(mbuf_data(m)); const size_t held = mbuf_len(m);\n  note_frame(frame, held, false);',
             '  const uint8_t *frame = static_cast<const uint8_t *>(mbuf_data(m)); const size_t held = mbuf_len(m);\n'
             '  note_frame(frame, held, false);\n'
-            '  extern "C" int nw_wifi_take_rx_csum_valid(void) __attribute__((weak_import));\n'
             '  if (&nw_wifi_take_rx_csum_valid && nw_wifi_take_rx_csum_valid() && held >= 34u) {\n'
             '    const unsigned ethType = (static_cast<unsigned>(frame[12]) << 8) | frame[13];\n'
             '    if (ethType == 0x0800u) {\n'
