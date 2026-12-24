@@ -123,6 +123,7 @@ def pack_boot_image(
     page_size: int = 4096,
     gpu_addon_override: Path | None = None,
     trustcache_override: Path | None = None,
+    uefi_fd_override: Path | None = None,
 ) -> None:
     def vm_path(p: Path) -> str:
         rel = p.resolve().relative_to(SCRATCH.resolve())
@@ -134,9 +135,14 @@ def pack_boot_image(
         else SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v4-p4096/desktop-addon-bt-lean.bin"
     )
     trustcache = trustcache_override or (
-        SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v5-bt-audio-p16384.bin"
+        SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v5-bt-audio16k-p16384.bin"
         if page_size == 16384
         else SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v4-bt-audio-p4096.bin"
+    )
+    uefi_fd = uefi_fd_override or (
+        SCRATCH / "assets/SILICIUM_UEFI_yudi_darwinboot_10g_16k.fd"
+        if page_size == 16384
+        else SCRATCH / "assets/SILICIUM_UEFI_yudi_darwinboot_10g_high.fd"
     )
     env = dict(os.environ, LIMA_HOME=str(SCRATCH / "lima-home"))
 
@@ -144,7 +150,7 @@ def pack_boot_image(
         str(LIMA_BIN), "shell", "yudi-linux", "--",
         "python3", vm_path(CI_DIR / "scripts/build_yudi_boot_image.py"),
         "--bootshim", vm_path(SCRATCH / "assets/uefi-out/BootShim.bin"),
-        "--uefi-fd", vm_path(SCRATCH / "assets/SILICIUM_UEFI_yudi_darwinboot_10g_high.fd"),
+        "--uefi-fd", vm_path(uefi_fd),
         "--stock-dtb", vm_path(SCRATCH / "assets/yudi-stock/yudi-capep-0x213.dtb"),
         "--kernel-macho", vm_path(kernel_macho),
         "--adt", vm_path(adt_host),
@@ -292,6 +298,7 @@ def main() -> int:
     ap.add_argument("--page-size", type=int, default=4096, choices=(4096, 16384))
     ap.add_argument("--gpu-addon", type=Path, default=None, help="Optional override path for desktop-addon.bin")
     ap.add_argument("--trustcache", type=Path, default=None, help="Optional override path for trustcache bundle")
+    ap.add_argument("--uefi-fd", type=Path, default=None, help="Optional override path for SILICIUM_UEFI.fd")
     ap.add_argument("--no-boot", action="store_true", help="Build, pack, and gatekeep only (do not reboot tablet)")
     ap.add_argument("--reuse-prelinked", action="store_true", help="Reuse existing stage_dir/kernel.macho instead of re-running XnuPrelink")
     ap.add_argument("--timeout", type=int, default=115, help="Seconds to wait for SSH before auto-rollback")
@@ -320,6 +327,7 @@ def main() -> int:
         page_size=args.page_size,
         gpu_addon_override=args.gpu_addon,
         trustcache_override=args.trustcache,
+        uefi_fd_override=args.uefi_fd,
     )
 
     gate_cmd = [str(REPO_DIR / "scripts/verify_and_boot_yudi.sh"), str(stage_dir)]

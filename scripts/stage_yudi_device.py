@@ -664,6 +664,43 @@ def stage_device(
         lines = [ln for ln in series.read_text().splitlines() if "sheng-wifi-association-event.patch" not in ln]
         series.write_text("\n".join(lines) + "\n")
 
+    # Backport upstream UniXNU-sheng c04659c8: guard 4K-only stack.c ptoa(3) alignment padding
+    # with #if !__ARM_16K_PG__ so 16K kernels keep native 16 KiB kernel_stack_size alignment.
+    bringup_patch = yudi_dev / "patches" / "xnu-12377" / "zzzz-sheng-ipados27-bringup.patch"
+    if bringup_patch.is_file():
+        apply_replacements(
+            bringup_patch,
+            [(
+                "@@ -173,8 +180,14 @@ stack_init(void)\n"
+                " \t\t    (void *) kernel_stack_size, PAGE_SIZE);\n"
+                " \t}\n"
+                " \n"
+                "-\tstack_addr_mask = roundup_pow2(kernel_stack_size) - 1;\n"
+                "+\t/*\n"
+                "+\t * Align the whole allocation (two guard pages below the stack, one above) rather than the stack size alone:\n"
+                "+\t * with 4 KiB pages the stack then starts at least 8 KiB above an aligned address, so sp & stack_addr_mask\n"
+                "+\t * never comes near zero inside a stack (see unixnu_kernel_stack_shift).\n"
+                "+\t */\n"
+                "+\tstack_addr_mask = roundup_pow2(kernel_stack_size + ptoa(3)) - 1;\n",
+                "@@ -173,8 +180,18 @@ stack_init(void)\n"
+                " \t\t    (void *) kernel_stack_size, PAGE_SIZE);\n"
+                " \t}\n"
+                " \n"
+                "-\tstack_addr_mask = roundup_pow2(kernel_stack_size) - 1;\n"
+                "+#if !__ARM_16K_PG__\n"
+                "+\t/*\n"
+                "+\t * Align the whole allocation (two guard pages below the stack, one above) rather than the stack size alone:\n"
+                "+\t * with 4 KiB pages the stack then starts at least 8 KiB above an aligned address, so sp & stack_addr_mask\n"
+                "+\t * never comes near zero inside a stack (see unixnu_kernel_stack_shift).\n"
+                "+\t */\n"
+                "+\tstack_addr_mask = roundup_pow2(kernel_stack_size + ptoa(3)) - 1;\n"
+                "+#else\n"
+                "+\tstack_addr_mask = roundup_pow2(kernel_stack_size) - 1;\n"
+                "+#endif\n",
+            )],
+            "zzzz-sheng-ipados27-bringup.patch",
+        )
+
     for drv in ("ShengHidInput", "QcomDwc3", "QcaBluetooth"):
         src_drv = sheng_dir / "drivers" / drv
         if src_drv.is_dir():

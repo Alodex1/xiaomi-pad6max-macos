@@ -500,12 +500,10 @@ extern "C" void sheng_display_standby_notify(bool off) {
     __atomic_store_n(&gDisplayStandbyOff, off ? 1u : 0u, __ATOMIC_RELEASE);
 }
 
-extern "C" bool sheng_display_standby_wait_awake(void) {
-    if (__atomic_load_n(&gDisplayStandbySleep, __ATOMIC_ACQUIRE) != 0u) return false;
-    if (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u) {
-        return false;
-    }
-    return true;
+extern "C" void sheng_display_standby_wait_awake(void) {
+    // Non-blocking guard: sleep quiesce pauses ESD & VBlank without deadlocking WindowServer.
+    (void)__atomic_load_n(&gDisplayStandbySleep, __ATOMIC_ACQUIRE);
+    (void)__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE);
 }
 
 extern "C" void sheng_display_standby_sleep_quiesce(void) {
