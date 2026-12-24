@@ -177,10 +177,14 @@ static void slpiQuerySensors() {
 }
 
 static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, const uint8_t *data, uint32_t length) {
+    static int gRespCnt = 0;
     if (!data || !length) return;
     if (data[0] == QSH_QMI_TYPE_RESP) {
         uint32_t res_err = 0;
-        if (qsh_qmi_extract_resp_err(data, length, &res_err) == 0) native_slpi_accel[7] = (int32_t)res_err;
+        if (qsh_qmi_extract_resp_err(data, length, &res_err) == 0) {
+            native_slpi_accel[7] = (int32_t)res_err;
+            if (++gRespCnt <= 10) IOLog("[YUDI-SLPI] qmi_resp#%d res_err=0x%x\n", gRespCnt, res_err);
+        }
         return;
     }
     if (data[0] != QSH_QMI_TYPE_IND) return;
@@ -482,8 +486,9 @@ static void slpiBringUp() {
     if (!outItem) { release(gSlpiImage); slpiFail(3, -2); return; }
     qcom_smp2p_init_out(&gSlpiP2p, reinterpret_cast<volatile uint32_t *>(outItem), 0, kSlpiRemotePid);
     gSlpiStopEntry = qcom_smp2p_add_entry(&gSlpiP2p, "master-kernel");
+    /* Note: smp2p-dsps/sleepstate-out polarity is 0=APSS awake, 1=APSS suspended (proved on stage71/72). */
     gSlpiSleepEntry = qcom_smp2p_add_entry(&gSlpiP2p, "sleepstate");
-    if (gSlpiSleepEntry >= 0) (void)qcom_smp2p_update(&gSlpiP2p, gSlpiSleepEntry, 1u, 1u); /* APSS awake */
+    if (gSlpiSleepEntry >= 0) (void)qcom_smp2p_update(&gSlpiP2p, gSlpiSleepEntry, 1u, 0u); /* APSS awake */
     wr(gIpcc, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(kSlpiIpccClient, QCOM_IPCC_SIGNAL_SMP2P));
     wr(gIpcc, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(kSlpiIpccClient, QCOM_IPCC_SIGNAL_GLINK_QMP));
     slpiKickSmp2p();
