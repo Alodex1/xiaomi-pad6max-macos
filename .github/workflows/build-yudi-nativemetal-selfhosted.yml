@@ -285,13 +285,26 @@ jobs:
               echo "Seeded $MESA_DIR @ $(git -C "$MESA_DIR" rev-parse --short HEAD)"
             fi
           fi
-          # Reset Mesa working tree cleanly so build-native-metal-plugin.py re-applies all recorded patches + yudi-a730-errata.patch
+          # Reset Mesa working tree cleanly and re-apply all recorded patches + yudi-a730-errata.patch
+          # so cached UniXNU/build/mesa-tu-macos27 stays valid (or cleanly configures on first build).
           if [ -d "$MESA_DIR/.git" ]; then
             git -C "$MESA_DIR" reset --hard "$MESA_SHA"
             git -C "$MESA_DIR" clean -fdx
+            python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          root = Path("UniXNU")
+          mesa = root / ".cache/mesa-work"
+          pins = json.loads((root / "scripts/data/adreno-compiler-inputs.json").read_text())
+          for p in pins["patches"]:
+              subprocess.check_call(["git", "-C", str(mesa), "apply", str(root / p)])
+          print(f"Applied {len(pins['patches'])} Mesa patches cleanly to {mesa}")
+          PY
           fi
-          # Ensure configure-only re-runs if patch list changed
-          rm -f UniXNU/build/turnip-darwin-macos27/build.ninja UniXNU/build/mesa-host-macos27/build.ninja || true
+          # Remove stale build.ninja only if meson coredata is missing; keep compiled .o cache when intact
+          if [ ! -f UniXNU/build/mesa-tu-macos27/meson-private/coredata.dat ]; then
+            rm -rf UniXNU/build/mesa-tu-macos27 || true
+          fi
 
       - name: Build NativeMetal V3 desktop-addon.bin (A730 + Parallel Shaders + A2D Rot)
         env:
