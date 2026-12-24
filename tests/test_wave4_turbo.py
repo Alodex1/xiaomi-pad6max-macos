@@ -45,10 +45,16 @@ class TestWave4Turbo(unittest.TestCase):
     def test_wifi_turbo_ring_pool_and_mrrs(self) -> None:
         ath = (ROOT / "scripts" / "build-yudi-ath11k.py").read_text(encoding="utf-8")
         self.assertIn("YUDI_TX_RING_CAP 2048u", ath)
+        self.assertIn("static struct yudi_tx_slot *g_tx_ring;", ath)
+        self.assertNotIn("static struct yudi_tx_slot g_tx_ring[", ath)
+        self.assertIn("yudi_tx_ring_ensure", ath)
         self.assertIn("nw_wifi_take_rx_csum_valid", ath)
         self.assertIn("CHECKSUM_UNNECESSARY", ath)
         self.assertIn("IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR", ath)
         self.assertIn("lx_rt_yudi.c", ath)
+
+        gate = (ROOT / "scripts" / "verify_and_boot_yudi.sh").read_text(encoding="utf-8")
+        self.assertIn("__NATIVE_DATA", gate)
 
         pong = (ROOT / "drivers" / "YudiAth11k" / "PongAth11k.c").read_text(encoding="utf-8")
         self.assertIn("24u * 1024u * 1024u", pong)

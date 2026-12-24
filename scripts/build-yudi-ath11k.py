@@ -262,10 +262,19 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
         '#define YUDI_TX_RING_CAP 2048u\n'
         '#define YUDI_TX_RING_MASK (YUDI_TX_RING_CAP - 1u)\n'
         'struct yudi_tx_slot { u16 len; u8 data[2000]; };\n'
-        'static struct yudi_tx_slot g_tx_ring[YUDI_TX_RING_CAP];\n'
+        '/* Allocated once on heap (never in kernel .bss, which would overflow prelinked __DATA into __NATIVE_DATA!). */\n'
+        'static struct yudi_tx_slot *g_tx_ring;\n'
         'static unsigned g_tx_head, g_tx_tail, g_txq_n;\n'
         'static int g_yudi_rx_csum_valid;\n'
-        'int nw_wifi_take_rx_csum_valid(void) { int v = g_yudi_rx_csum_valid; g_yudi_rx_csum_valid = 0; return v; }'
+        'int nw_wifi_take_rx_csum_valid(void) { int v = g_yudi_rx_csum_valid; g_yudi_rx_csum_valid = 0; return v; }\n'
+        'static struct yudi_tx_slot *yudi_tx_ring_ensure(void) {\n'
+        '  struct yudi_tx_slot *r = g_tx_ring;\n'
+        '  if (!r && lx_plat && lx_plat->alloc) {\n'
+        '    r = lx_plat->alloc(YUDI_TX_RING_CAP * sizeof(*r));\n'
+        '    if (r) g_tx_ring = r;\n'
+        '  }\n'
+        '  return r;\n'
+        '}'
     )
     assert txq_def_old in sta, 'nw_sta.c missing txq_item definition anchor'
     sta = sta.replace(txq_def_old, txq_def_new, 1)
@@ -286,12 +295,14 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
     send_q_new = (
         'static void send_queued(void) {\n'
         '  static u8 tx_scratch[2000];\n'
+        '  struct yudi_tx_slot *ring = g_tx_ring;\n'
+        '  if (!ring) return;\n'
         '  unsigned sent = 0;\n'
         '  while (sent < 128u) {\n'
         '    u16 len = 0;\n'
         '    lock();\n'
         '    if (g_txq_n) {\n'
-        '      struct yudi_tx_slot *s = &g_tx_ring[g_tx_head];\n'
+        '      struct yudi_tx_slot *s = &ring[g_tx_head];\n'
         '      len = s->len;\n'
         '      if (len <= sizeof tx_scratch) memcpy(tx_scratch, s->data, len);\n'
         '      g_tx_head = (g_tx_head + 1u) & YUDI_TX_RING_MASK;\n'
@@ -307,9 +318,11 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
         'int nw_sta_tx_pending(void) { return g_txq_n != 0; }\n'
         'int nw_wifi_tx(const uint8_t *eth, size_t len) {\n'
         '  if (len < 14 || len > 2000) return -1;\n'
+        '  struct yudi_tx_slot *ring = yudi_tx_ring_ensure();\n'
+        '  if (!ring) return -3;\n'
         '  lock();\n'
         '  if (g_txq_n >= YUDI_TX_RING_CAP) { unlock(); return -2; }\n'
-        '  struct yudi_tx_slot *s = &g_tx_ring[g_tx_tail];\n'
+        '  struct yudi_tx_slot *s = &ring[g_tx_tail];\n'
         '  s->len = (u16)len;\n'
         '  memcpy(s->data, eth, len);\n'
         '  g_tx_tail = (g_tx_tail + 1u) & YUDI_TX_RING_MASK;\n'
@@ -352,6 +365,11 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
     hb_new = '  if (f || bc) { if (C.hb_quiet) lx_log(6, "wifi: frames arrive again after %u quiet seconds", C.hb_quiet); C.hb_quiet = 0; return; }'
     assert hb_old in sta, 'nw_sta.c missing heartbeat anchor'
     sta = sta.replace(hb_old, hb_new, 1)
+
+    ready_old = '  INIT_DELAYED_WORK(&g_timer, timer_fn);\n  g_req.kind = REQ_SCAN;'
+    ready_new = '  (void)yudi_tx_ring_ensure();\n  INIT_DELAYED_WORK(&g_timer, timer_fn);\n  g_req.kind = REQ_SCAN;'
+    assert ready_old in sta, 'nw_sta.c missing nw_sta_ready anchor'
+    sta = sta.replace(ready_old, ready_new, 1)
 
     # Linux v7.0 ath11k implements .bss_info_changed (NOT .link_info_changed or .vif_cfg_changed,
     # which are ath12k MLO-only ops and NULL in ath11k_ops -> EL1 NULL jump panic on join!).

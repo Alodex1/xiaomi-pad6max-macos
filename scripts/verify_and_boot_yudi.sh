@@ -37,6 +37,7 @@ jp = Path(sys.argv[2])
 data = kp.read_bytes()
 assert len(data) > 100_000_000, f"kernel.macho too small: {len(data)}"
 assert b"kernel_stack_pages=2" not in data, "LETHAL: kernel_stack_pages=2 found in 4K kernel.macho!"
+assert b"__NATIVE_DATA\x00" not in data, "LETHAL: native __DATA spilled into __NATIVE_DATA segment (large static BSS overflows prelinked __DATA)!"
 msr_cnt = data.count(b"\x28\xe2\x1b\xd5")
 assert msr_cnt == 0, f"UNPATCHED MSR 0xd51be228 count={msr_cnt}!"
 assert b"owner-staged-apps=1" in data, "Missing PE_builtin_boot_args!"
