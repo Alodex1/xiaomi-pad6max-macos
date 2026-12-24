@@ -210,7 +210,7 @@ GPU_POWER_PROBE_REPLS: list[tuple[str, str]] = [
     ),
     (
         "    IOSleep(10000);\n    native_gpu_power_stage = 1;",
-        "    IOSleep(2000);\n    native_gpu_power_stage = 1;",
+        "    IOSleep(500);\n    native_gpu_power_stage = 1;",
     ),
     (
         "    if (!accelerator->attach(attachParent)) {accelerator->release(); gMetalStatus = kIOReturnNotAttached; return;}\n"
@@ -493,6 +493,29 @@ GPU_DCVS_POLICY_REPLS: list[tuple[str, str]] = [
     (
         "static const uint32_t sheng_gpu_mhz[SHENG_GPU_TOP + 1u] SHENG_GPU_RO_CONST = {0u, 220u, 295u, 348u, 401u, 475u, 550u, 615u, 680u};",
         "static const uint32_t sheng_gpu_mhz[SHENG_GPU_TOP + 1u] SHENG_GPU_RO_CONST = {0u, 220u, 317u, 439u, 515u, 580u, 645u, 710u, 765u, 815u, 862u, 900u};",
+    ),
+]
+
+# SM8475 Adreno 730v3 + 14-inch aluminum chassis thermal/DCVS tuning for UniXNU-sheng@632d260 ThermalPolicy.h:
+# - Unlock OPP 9/10/11 (815/862/900 MHz + 16.5 GB/s + ACV perfmode=8) under 88 C (was clamped to SM8550 top=8u = 765 MHz!)
+# - Preserve progressive GPU thermal safety at 88/92/96 C (11 -> 9 -> 7 -> 4) and SLEEPING (4) -> 1 (220 MHz)
+# - Lower GPU turbo jump busy threshold 85% -> 70% for snappier 900 MHz boost
+# - Uncap A510 E-cluster (d0) framing throttle on 14-inch tablet unless d2 is severely clipped (full 2.02 GHz XPC/app launch)
+THERMAL_POLICY_REPLS: list[tuple[str, str]] = [
+    (
+        "static const uint8_t kTierCap[4] SHENG_THERMAL_RO_CONST = {8u, 7u, 6u, 4u};",
+        "static const uint8_t kTierCap[4] SHENG_THERMAL_RO_CONST = {11u, 9u, 7u, 4u};",
+    ),
+    (
+        "if (sum_ns && (sum_busy * 100ull > sum_ns * 85ull || run_ns >= 32000000ull || display_bound)) {",
+        "if (sum_ns && (sum_busy * 100ull > sum_ns * 70ull || run_ns >= 32000000ull || display_bound)) {",
+    ),
+    (
+        "    uint32_t cap = 1344000u;\n"
+        "    if (d2_severe_clip) cap = 902400u;\n"
+        "    else if (d2_clipped || p_lmh_active) cap = 1017600u;",
+        "    if (!d2_severe_clip) return non_turbo_max_khz;\n"
+        "    uint32_t cap = 1344000u;",
     ),
 ]
 
@@ -880,6 +903,9 @@ def patch_gpu_sources(yudi_dev: Path, unixnu_dir: Path | None = None) -> None:
     dcvs_h = yudi_dev / "package" / "GpuDcvsPolicy.h"
     if dcvs_h.is_file():
         apply_replacements(dcvs_h, GPU_DCVS_POLICY_REPLS, "GpuDcvsPolicy.h")
+    therm_pol_h = yudi_dev / "package" / "ThermalPolicy.h"
+    if therm_pol_h.is_file():
+        apply_replacements(therm_pol_h, THERMAL_POLICY_REPLS, "ThermalPolicy.h")
     if unixnu_dir is not None:
         vm_cpp = unixnu_dir / "drivers" / "Adreno740" / "NativeAdrenoVm.cpp"
         if vm_cpp.is_file():
@@ -1026,11 +1052,34 @@ def stage_device(
             apply_replacements(p, repls, rel)
 
     # Branding: report WCN6855 (SM8475 ath11k) instead of upstream sheng's WCN7850,
-    # and gate the 10-second 13-line wifi-net traffic dump behind log-wifi=1.
+    # gate the 10-second 13-line wifi-net traffic dump behind log-wifi=1, and apply Wave 4 Wi-Fi
+    # RX/TX throughput optimizations (64-mbuf bulk RX alloc, 128-pkt RX coalescing, 512/64 TX credits,
+    # and QCA6490 hardware RX IPv4 TCP/UDP checksum offload).
     for rel, old_s, new_s in (
         ("package/WifiAwdlCore.h", 'static const char kHwVer[] SHENG_AWDL_DC = "WCN7850";', 'static const char kHwVer[] SHENG_AWDL_DC = "WCN6855";'),
         ("package/WifiNet.cpp", 'type == kDriverVersion ? "nativewifi 1" : "WCN7850";', 'type == kDriverVersion ? "nativewifi 1" : "WCN6855";'),
         ("package/WifiNet.cpp", 'check_input(); if (second % 10 == 0) log_traffic();', 'check_input(); if (diagnostics && second % 10 == 0) log_traffic();'),
+        ("package/WifiNet.cpp", 'if (!mbuf_allocpacket_list(16, MBUF_DONTWAIT, 2048, &chunks, &gRxSpare)) gRxBulkAllocations++;', 'if (!mbuf_allocpacket_list(64, MBUF_DONTWAIT, 2048, &chunks, &gRxSpare)) gRxBulkAllocations++;'),
+        ("package/WifiNet.cpp", '  if (gRxPendingPackets >= 64) flush_rx();', '  if (gRxPendingPackets >= 128) flush_rx();'),
+        ("package/WifiNet.cpp", 'constexpr unsigned kTxLimit = 256, kTxBatch = 32;\nstatic_assert(kTxLimit * 2000 <= 512 * 1024, "frame credits fit the byte limit");', 'constexpr unsigned kTxLimit = 512, kTxBatch = 64;\nstatic_assert(kTxLimit * 2000 <= 1024 * 1024, "frame credits fit the byte limit");'),
+        (
+            "package/WifiNet.cpp",
+            '  const uint8_t *frame = static_cast<const uint8_t *>(mbuf_data(m)); const size_t held = mbuf_len(m);\n  note_frame(frame, held, false);',
+            '  const uint8_t *frame = static_cast<const uint8_t *>(mbuf_data(m)); const size_t held = mbuf_len(m);\n'
+            '  note_frame(frame, held, false);\n'
+            '  extern "C" int nw_wifi_take_rx_csum_valid(void) __attribute__((weak_import));\n'
+            '  if (&nw_wifi_take_rx_csum_valid && nw_wifi_take_rx_csum_valid() && held >= 34u) {\n'
+            '    const unsigned ethType = (static_cast<unsigned>(frame[12]) << 8) | frame[13];\n'
+            '    if (ethType == 0x0800u) {\n'
+            '      const uint8_t *ip = frame + 14;\n'
+            '      const unsigned ihl = static_cast<unsigned>(ip[0] & 0x0fu) * 4u;\n'
+            '      const unsigned frag = (static_cast<unsigned>(ip[6]) << 8) | ip[7];\n'
+            '      if ((ip[0] >> 4) == 4u && ihl >= 20u && (frag & 0x3fffu) == 0u && (ip[9] == 6u || ip[9] == 17u) && length >= 14u + ihl + 8u) {\n'
+            '        mbuf_set_csum_performed(m, MBUF_CSUM_DID_IP | MBUF_CSUM_IP_GOOD | MBUF_CSUM_DID_DATA | MBUF_CSUM_PSEUDO_HDR, 0xffffu);\n'
+            '      }\n'
+            '    }\n'
+            '  }',
+        ),
     ):
         p = yudi_dev / rel
         if p.is_file():

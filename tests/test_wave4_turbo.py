@@ -1,0 +1,151 @@
+"""Host unit tests for Wave 4 (stage88-16k-turbo) cross-stack performance optimizations."""
+from __future__ import annotations
+
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import patch_yudi_adt  # noqa: E402
+import stage_yudi_device as syd  # noqa: E402
+from yudi_patches.cpufreq_thermal import CF_REPLS  # noqa: E402
+
+
+def _extract_c_string(src: str, name: str) -> str:
+    m = re.search(rf"static const char {name}\[\][^=]*=\s*((?:\"[^\"]*\"\s*)+);", src)
+    if not m:
+        raise AssertionError(f"C string {name} not found")
+    return "".join(re.findall(r'"([^"]*)"', m.group(1)))
+
+
+class TestWave4Turbo(unittest.TestCase):
+    def test_gpu_opp11_thermal_policy_unlock(self) -> None:
+        old_caps, new_caps = syd.THERMAL_POLICY_REPLS[0]
+        self.assertIn("{8u, 7u, 6u, 4u}", old_caps)
+        self.assertIn("{11u, 9u, 7u, 4u}", new_caps)
+        old_busy, new_busy = syd.THERMAL_POLICY_REPLS[1]
+        self.assertIn("* 85ull", old_busy)
+        self.assertIn("* 70ull", new_busy)
+        old_d0, new_d0 = syd.THERMAL_POLICY_REPLS[2]
+        self.assertIn("1344000u", old_d0)
+        self.assertIn("if (!d2_severe_clip) return non_turbo_max_khz;", new_d0)
+
+    def test_cpufreq_hispeed_jump_45pct(self) -> None:
+        self.assertIn(
+            ("            if (busy[d] < 750) {", "            if (busy[d] < 450) {"),
+            CF_REPLS,
+        )
+
+    def test_wifi_turbo_ring_pool_and_mrrs(self) -> None:
+        ath = (ROOT / "scripts" / "build-yudi-ath11k.py").read_text(encoding="utf-8")
+        self.assertIn("YUDI_TX_RING_CAP 2048u", ath)
+        self.assertIn("nw_wifi_take_rx_csum_valid", ath)
+        self.assertIn("CHECKSUM_UNNECESSARY", ath)
+        self.assertIn("IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR", ath)
+        self.assertIn("lx_rt_yudi.c", ath)
+
+        pong = (ROOT / "drivers" / "YudiAth11k" / "PongAth11k.c").read_text(encoding="utf-8")
+        self.assertIn("24u * 1024u * 1024u", pong)
+        self.assertIn("last_raise_ms", pong)
+
+        plat = (ROOT / "package" / "YudiWifiPlatform.cpp").read_text(encoding="utf-8")
+        self.assertIn("kDmaCacheMax = 512u;", plat)
+        self.assertIn("devctlOff = gWifi.pcieCap + 8u;", plat)
+        self.assertIn("burst < 1023u", plat)
+        self.assertIn("warm ? 10u : 1000u", plat)
+
+        stage = (ROOT / "scripts" / "stage_yudi_device.py").read_text(encoding="utf-8")
+        self.assertIn("mbuf_allocpacket_list(64,", stage)
+        self.assertIn("gRxPendingPackets >= 128", stage)
+        self.assertIn("kTxLimit = 512, kTxBatch = 64;", stage)
+        self.assertIn("MBUF_CSUM_DID_IP | MBUF_CSUM_IP_GOOD", stage)
+
+    def test_watchdog_policy_wave4_buffers_and_safety(self) -> None:
+        src = (ROOT / "package" / "BootWatchdogPolicy.c").read_text(encoding="utf-8")
+        self.assertIn("static char policy[16384]", src)
+        self.assertIn("static char agent_jobs[4096],launchd_text[65536];", src)
+        self.assertIn("*c=='_'", src)
+
+        # Verify builtin Wave 4 GPU + CPU turbo knobs
+        for knob in (
+            "gpu-dcvs-span=1",
+            "gpu-dcvs-min=1",
+            "gpu-dcvs-active-min=5",
+            "gpu-dcvs-display-top=1",
+            "cpufreq-d1-lmh-cap=0",
+            "cpufreq-frame-pct=80",
+            "cpufreq-boost-ms=1500",
+        ):
+            self.assertIn(knob, src)
+
+        jobs = [x for x in _extract_c_string(src, "macos_disabled_jobs").split(",") if x]
+        agents = [x for x in _extract_c_string(src, "macos_disabled_agents").split(",") if x]
+
+        # Key Wave 4 bloat targets are disabled
+        for must_disable_job in ("com.apple.mlhostd", "com.apple.softwareupdated", "com.apple.metadata.mds", "com.apple.prngseedd", "com.apple.systemmigrationd"):
+            self.assertIn(must_disable_job, jobs)
+        for must_disable_agent in ("com.apple.campo", "com.apple.BiomeAgent", "com.apple.visualintelligenced", "com.apple.accessibility.axassetsd", "com.apple.telephonyutilities.callservicesd", "com.apple.geod"):
+            self.assertIn(must_disable_agent, agents)
+
+        # Every label passes labels_valid() and buffers have ample headroom
+        for lbl in jobs + agents:
+            self.assertRegex(lbl, r"^[A-Za-z0-9._-]+$")
+        self.assertLess(sum(len(f"<key>{l}</key><true/>") for l in jobs) + 300, 16384)
+        self.assertLess(sum(len(f"<key>{l}</key><true/>") for l in agents) + 300, 16384)
+        self.assertLess(len(",".join(agents)), 4096)
+
+        # Protected daily-use services MUST NEVER be disabled
+        protected = {
+            "com.apple.akd",
+            "com.apple.cdpd",
+            "com.apple.accountsd",
+            "com.apple.apsd",
+            "com.apple.secd",
+            "com.apple.cloudd",
+            "com.apple.identityservicesd",
+            "com.apple.chronod",
+            "com.apple.weatherd",
+            "com.apple.WeatherWidget",
+            "com.apple.mobileassetd",
+            "com.apple.appstoreagent",
+            "com.apple.amsaccountsd",
+            "com.apple.storeaccountd",
+            "com.apple.storeassetd",
+            "com.apple.airportd",
+            "com.apple.bluetoothd",
+        }
+        disabled_all = set(jobs) | set(agents)
+        self.assertEqual(protected & disabled_all, set())
+
+    def test_adt_maxvnodes_roundtrip(self) -> None:
+        root = patch_yudi_adt.AdtNode(
+            properties=[("name", 0, b"device-tree\x00")],
+            children=[
+                patch_yudi_adt.AdtNode(properties=[("name", 0, b"defaults\x00"), ("kern.maxvnodes", 0, struct.pack("<I", 32768))]),
+            ],
+        )
+        raw = patch_yudi_adt.serialize_adt(root)
+        with tempfile.TemporaryDirectory() as td:
+            inp = Path(td) / "in.adt"
+            out = Path(td) / "out.adt"
+            inp.write_bytes(raw)
+            subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "patch_yudi_adt.py"), str(inp), "-o", str(out), "--maxvnodes", "65536", "--verify-roundtrip"],
+                check=True,
+                capture_output=True,
+            )
+            patched = patch_yudi_adt.parse_adt(out.read_bytes())
+            defaults = patched.find("/defaults")
+            self.assertIsNotNone(defaults)
+            props = dict((k, v) for k, _, v in defaults.properties)
+            self.assertEqual(struct.unpack("<I", props["kern.maxvnodes"])[0], 65536)
+
+
+if __name__ == "__main__":
+    unittest.main()

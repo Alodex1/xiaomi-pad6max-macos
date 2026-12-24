@@ -86,9 +86,9 @@ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b)
      * Linux's default NATIVE_WIFI clears vif offload while our TX still
      * supplies Ethernet, so the host/firmware contracts would disagree. */
     ath11k_frame_mode = ATH11K_HW_TXRX_ETHERNET;
-    /* Enable the 12 MiB O(1) DMA skb/page pool (matches upstream ath12k nw_wifi.c:326)
-     * so RX/TX hot paths reuse buffers instead of dma_free + rb_erase + bzero per packet. */
-    nw_wifi_buffer_pool_configure(12u * 1024u * 1024u);
+    /* Enable a 24 MiB O(1) DMA skb/page pool inside our 64 MiB SMMU arena
+     * so sustained RX/TX bursts reuse buffers without dma_free + rb_erase + bzero churn. */
+    nw_wifi_buffer_pool_configure(24u * 1024u * 1024u);
     lx_root_init(); nw_qrtr_init(); nw_wifi_set_hooks(&hooks);
     int r = mhi_init_hook();
     if (r) return r;
@@ -110,7 +110,15 @@ int nw_wifi_step(void)
     if (!running) return 0;
     const unsigned frames = nw_wifi_stats.frames;
     if (firmware_error) return firmware_error;
-    lx_irq_raise_all(); lx_pump();
+    {
+        static uint64_t last_raise_ms;
+        const uint64_t now_ms = lx_plat->now_ms();
+        if (now_ms != last_raise_ms) {
+            last_raise_ms = now_ms;
+            lx_irq_raise_all();
+        }
+    }
+    lx_pump();
     if (firmware_error) return firmware_error;
     if (registered_hw && registered_hw == nw_wifi_hw()) {
         struct ath11k *ar = registered_hw->priv;

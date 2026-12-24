@@ -89,7 +89,7 @@ constexpr uint32_t kParfMsi0  = 1u << 23;
 constexpr size_t   kArenaBytes = 64u * 1024u * 1024u;
 constexpr size_t   kTableBytes = 512u * 1024u;
 constexpr unsigned kArenaBlocks = 32768u;
-constexpr unsigned kDmaCacheMax = 256u;
+constexpr unsigned kDmaCacheMax = 512u;
 constexpr uint16_t kWifiSid   = 0x1c01u;
 constexpr unsigned kFwCacheMax = 8u;
 
@@ -537,6 +537,14 @@ bool coldLink() {
     }
     if (!gWifi.pcieCap || !gWifi.msiCap || !openWin(gWifi.bar, 0x60200000ULL, 0x200000))
         return fail(37, "BAR0 map failed");
+    // Program WCN6855 endpoint PCIe DEVCTL Max Read Request Size = 512 B (bits 14:12 = 0x2)
+    // to match RC DBI 0x78 (512 B) instead of leaving endpoint at 128 B power-on default.
+    {
+        const unsigned devctlOff = gWifi.pcieCap + 8u;
+        uint32_t devctl = r32(gWifi.cfg, devctlOff);
+        devctl = (devctl & ~0x7000u) | 0x2000u;
+        w32(gWifi.cfg, devctlOff, devctl);
+    }
     native_yudi_wifi_stats[3] = (int32_t)r32(gWifi.bar, 0x224);
     native_yudi_wifi_stats[0] = 40;
     return true;
@@ -952,7 +960,7 @@ void pollWorker() {
         }
     }
     const bool irqLive = gWifi.msiAttached && (__atomic_load_n(&gWifi.msiIrqHits, __ATOMIC_ACQUIRE) > 0u);
-    for (unsigned drain = 0; drain < 32u; ++drain) {
+    for (unsigned drain = 0; drain < 64u; ++drain) {
         uint32_t pending = __atomic_exchange_n(&gWifi.msiPending, 0u, __ATOMIC_ACQ_REL);
         uint32_t status = 0;
         if (!irqLive && gWifi.dbi.v) {
@@ -1156,15 +1164,15 @@ void wifiWorker(void *arg, wait_result_t) {
         const int active = polled || msiNow || busy > 0;
         if (active) {
             lastTrafficMs = nowMs();
-            if (burst < 255u) {
+            if (burst < 1023u) {
                 ++burst;
                 continue;
             }
         }
         burst = 0;
         if (!msiNow) {
-            const bool warm = lastTrafficMs && (nowMs() - lastTrafficMs) < 25ULL;
-            waitWorker(irqLive ? (active ? 100u : 25000u) : (warm ? 50u : 1000u));
+            const bool warm = lastTrafficMs && (nowMs() - lastTrafficMs) < 50ULL;
+            waitWorker(irqLive ? (active ? 100u : 25000u) : (warm ? 10u : 1000u));
         }
     }
 #else

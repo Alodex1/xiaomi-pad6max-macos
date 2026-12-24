@@ -250,12 +250,108 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
     assert status_old in sta, 'nw_sta.c missing nw_wifi_status_get anchor'
     sta = sta.replace(status_old, status_new, 1)
 
-    # Raise TX software queue cap from 128 -> 512 packets to eliminate transmit refused (-2) drops
-    # during sustained high-speed LAN/TCP uploads (e.g. 10 MB HTTP/SCP uploads).
-    txq_old = 'if (g_txq_n >= 128) return -2;'
-    txq_new = 'if (g_txq_n >= 512) return -2;'
-    assert txq_old in sta, 'nw_sta.c missing g_txq_n >= 128 cap anchor'
-    sta = sta.replace(txq_old, txq_new, 1)
+    # Wave 4 Wi-Fi turbo:
+    # (a) Replace malloc-per-packet txq_item list (512 cap -> 819 Oerrs on bulk UL) with a
+    #     2048-slot zero-malloc static ring buffer + interleaved lx_plat->poll() every 32 TX frames
+    #     so hardware TX completions & RX frames drain continuously mid-burst!
+    # (b) Wire QCA6490 hardware RX checksum offload (CHECKSUM_UNNECESSARY -> nw_wifi_take_rx_csum_valid).
+    # (c) Fast initial boot scan: skip passive-only DFS channels on scan #1 (subsequent scans cover all).
+    # (d) Silence 10-second steady-state heartbeat dmesg spam when frames flow normally.
+    txq_def_old = 'struct txq_item { struct txq_item *next; u16 len; u8 data[]; };\nstatic struct txq_item *g_txq_head, *g_txq_tail; static unsigned g_txq_n;'
+    txq_def_new = (
+        '#define YUDI_TX_RING_CAP 2048u\n'
+        '#define YUDI_TX_RING_MASK (YUDI_TX_RING_CAP - 1u)\n'
+        'struct yudi_tx_slot { u16 len; u8 data[2000]; };\n'
+        'static struct yudi_tx_slot g_tx_ring[YUDI_TX_RING_CAP];\n'
+        'static unsigned g_tx_head, g_tx_tail, g_txq_n;\n'
+        'static int g_yudi_rx_csum_valid;\n'
+        'int nw_wifi_take_rx_csum_valid(void) { int v = g_yudi_rx_csum_valid; g_yudi_rx_csum_valid = 0; return v; }'
+    )
+    assert txq_def_old in sta, 'nw_sta.c missing txq_item definition anchor'
+    sta = sta.replace(txq_def_old, txq_def_new, 1)
+
+    send_q_old = (
+        'static void send_queued(void) {\n'
+        '  for (;;) {\n'
+        '    lock(); struct txq_item *it = g_txq_head; if (it) { g_txq_head = it->next; if (!g_txq_head) g_txq_tail = 0; g_txq_n--; } unlock();\n'
+        '    if (!it) return;\n'
+        '    if (C.state == NW_STA_UP && it->len >= 14) tx_eth(it->data, it->len);\n'
+        '    lx_free(it); } }\n'
+        'int nw_sta_tx_pending(void) { return g_txq_n != 0; }\n'
+        'int nw_wifi_tx(const uint8_t *eth, size_t len) {\n'
+        '  if (len < 14 || len > 2000) return -1; if (g_txq_n >= 128) return -2;\n'
+        '  struct txq_item *it = lx_plat->alloc(sizeof *it + len); if (!it) return -3; it->len = len; it->next = 0; memcpy(it->data, eth, len);\n'
+        '  lock(); if (g_txq_tail) g_txq_tail->next = it; else g_txq_head = it; g_txq_tail = it; g_txq_n++; unlock(); return 0; }'
+    )
+    send_q_new = (
+        'static void send_queued(void) {\n'
+        '  static u8 tx_scratch[2000];\n'
+        '  unsigned sent = 0;\n'
+        '  while (sent < 128u) {\n'
+        '    u16 len = 0;\n'
+        '    lock();\n'
+        '    if (g_txq_n) {\n'
+        '      struct yudi_tx_slot *s = &g_tx_ring[g_tx_head];\n'
+        '      len = s->len;\n'
+        '      if (len <= sizeof tx_scratch) memcpy(tx_scratch, s->data, len);\n'
+        '      g_tx_head = (g_tx_head + 1u) & YUDI_TX_RING_MASK;\n'
+        '      g_txq_n--;\n'
+        '    }\n'
+        '    unlock();\n'
+        '    if (!len) return;\n'
+        '    if (C.state == NW_STA_UP && len >= 14u && len <= sizeof tx_scratch) tx_eth(tx_scratch, len);\n'
+        '    sent++;\n'
+        '    if ((sent & 31u) == 0u && lx_plat && lx_plat->poll) lx_plat->poll();\n'
+        '  }\n'
+        '}\n'
+        'int nw_sta_tx_pending(void) { return g_txq_n != 0; }\n'
+        'int nw_wifi_tx(const uint8_t *eth, size_t len) {\n'
+        '  if (len < 14 || len > 2000) return -1;\n'
+        '  lock();\n'
+        '  if (g_txq_n >= YUDI_TX_RING_CAP) { unlock(); return -2; }\n'
+        '  struct yudi_tx_slot *s = &g_tx_ring[g_tx_tail];\n'
+        '  s->len = (u16)len;\n'
+        '  memcpy(s->data, eth, len);\n'
+        '  g_tx_tail = (g_tx_tail + 1u) & YUDI_TX_RING_MASK;\n'
+        '  g_txq_n++;\n'
+        '  unlock();\n'
+        '  return 0;\n'
+        '}'
+    )
+    assert send_q_old in sta, 'nw_sta.c missing send_queued/nw_wifi_tx anchor'
+    sta = sta.replace(send_q_old, send_q_new, 1)
+
+    rx_8023_old = '      if (skb->len >= 14 && !(skb->data[12] == 0x88 && skb->data[13] == 0x8e) && C.state >= NW_STA_KEYS && nw_events.rx) nw_events.rx(skb->data, skb->len);'
+    rx_8023_new = (
+        '      if (skb->len >= 14 && !(skb->data[12] == 0x88 && skb->data[13] == 0x8e) && C.state >= NW_STA_KEYS && nw_events.rx) {\n'
+        '        g_yudi_rx_csum_valid = (skb->ip_summed == CHECKSUM_UNNECESSARY);\n'
+        '        nw_events.rx(skb->data, skb->len);\n'
+        '        g_yudi_rx_csum_valid = 0;\n'
+        '      }'
+    )
+    assert rx_8023_old in sta, 'nw_sta.c missing RX_FLAG_8023 delivery anchor'
+    sta = sta.replace(rx_8023_old, rx_8023_new, 1)
+
+    scan_ch_old = '    for (int i = 0; i < sb->n_channels; i++) if (!(sb->channels[i].flags & IEEE80211_CHAN_DISABLED)) rq->req.channels[k++] = &sb->channels[i]; }'
+    scan_ch_new = (
+        '    for (int i = 0; i < sb->n_channels; i++) {\n'
+        '      u32 fl = sb->channels[i].flags;\n'
+        '      if (fl & IEEE80211_CHAN_DISABLED) continue;\n'
+        '      if (nw_wifi_stats.scans == 0u && (fl & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR))) continue;\n'
+        '      rq->req.channels[k++] = &sb->channels[i];\n'
+        '    } }\n'
+        '  if (k == 0) {\n'
+        '    for (int b = 0; b < NUM_NL80211_BANDS; b++) { struct ieee80211_supported_band *sb = g_hw->wiphy->bands[b]; if (!sb || b == NL80211_BAND_6GHZ) continue;\n'
+        '      for (int i = 0; i < sb->n_channels; i++) if (!(sb->channels[i].flags & IEEE80211_CHAN_DISABLED)) rq->req.channels[k++] = &sb->channels[i]; }\n'
+        '  }'
+    )
+    assert scan_ch_old in sta, 'nw_sta.c missing do_scan channel loop anchor'
+    sta = sta.replace(scan_ch_old, scan_ch_new, 1)
+
+    hb_old = '  if (f || bc) { if (C.hb_quiet) lx_log(6, "wifi: frames arrive again after %u quiet seconds", C.hb_quiet); C.hb_quiet = 0; if (n % 10) return; nw_wifi_htt_stats(37); }'
+    hb_new = '  if (f || bc) { if (C.hb_quiet) lx_log(6, "wifi: frames arrive again after %u quiet seconds", C.hb_quiet); C.hb_quiet = 0; return; }'
+    assert hb_old in sta, 'nw_sta.c missing heartbeat anchor'
+    sta = sta.replace(hb_old, hb_new, 1)
 
     # Linux v7.0 ath11k implements .bss_info_changed (NOT .link_info_changed or .vif_cfg_changed,
     # which are ath12k MLO-only ops and NULL in ath11k_ops -> EL1 NULL jump panic on join!).
@@ -356,6 +452,17 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
     assert addba_anchor in sta, 'nw_sta.c missing deauth/disassoc anchor for ADDBA'
     sta = sta.replace(addba_anchor, addba_handler + addba_anchor, 1)
     (out / 'nw_sta_yudi.c').write_text(sta)
+
+    # Boost lx_rt.c per-pump timer/hrtimer/work budgets (64 -> 256) so heavy RX/TX NAPI + CE
+    # bursts never stall mid-transfer.
+    lx_rt = (shared / 'shim/src/lx_rt.c').read_text()
+    for old_b, new_b in (
+        ('for (unsigned budget = 0; budget < 64; budget++) {', 'for (unsigned budget = 0; budget < 256; budget++) {'),
+        ('for (int budget = 64; budget > 0; budget--) {', 'for (int budget = 256; budget > 0; budget--) {'),
+    ):
+        assert old_b in lx_rt, f'lx_rt.c missing budget anchor: {old_b}'
+        lx_rt = lx_rt.replace(old_b, new_b)
+    (out / 'lx_rt_yudi.c').write_text(lx_rt)
 
     pinned = out / 'pinned'
     pinned.mkdir(exist_ok=True)
@@ -478,6 +585,7 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
         (
             (out / 'nw_sta_yudi.c') if n == 'src/nw_sta.c'
             else (out / 'nw_mac80211_yudi.c') if n == 'src/nw_mac80211.c'
+            else (out / 'lx_rt_yudi.c') if n == 'shim/src/lx_rt.c'
             else shared / n,
             out / f'shared_{Path(n).stem}.o',
             [],

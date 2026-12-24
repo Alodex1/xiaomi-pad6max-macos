@@ -136,7 +136,7 @@ int main(void) {{
         self.assertIn("LaunchdJobLists.h", stage_txt)
 
         ath_txt = (ROOT / "scripts/build-yudi-ath11k.py").read_text(encoding="utf-8")
-        self.assertIn("if (g_txq_n >= 512) return -2;", ath_txt)
+        self.assertIn("YUDI_TX_RING_CAP 2048u", ath_txt)
 
         aks_patch = ROOT / "patches/applekeystore/01-pr10-macos27-keybag-passcode-classes.patch"
         self.assertTrue(aks_patch.is_file())

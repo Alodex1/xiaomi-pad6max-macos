@@ -54,7 +54,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
     def test_wifi_msi_irq_opt_in_and_dma_cache_present(self) -> None:
         wp = (REPO / "package/YudiWifiPlatform.cpp").read_text(encoding="utf-8")
         self.assertIn("unsigned wantIrq = 0u;", wp, "wifi-msi-irq must remain opt-in default OFF")
-        self.assertIn("constexpr unsigned kDmaCacheMax = 256u;", wp)
+        self.assertIn("constexpr unsigned kDmaCacheMax = 512u;", wp)
         self.assertIn("void dmaFlushCacheLocked()", wp)
         self.assertIn('extern "C" int sheng_wcn_power_get(unsigned radio)', wp)
 
@@ -467,12 +467,12 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("st->tx_rate_100kbps = (g_width == NL80211_CHAN_WIDTH_80", ath)
 
         pong = (REPO / "drivers/YudiAth11k/PongAth11k.c").read_text(encoding="utf-8")
-        self.assertIn("nw_wifi_buffer_pool_configure(12u * 1024u * 1024u);", pong)
+        self.assertIn("nw_wifi_buffer_pool_configure(24u * 1024u * 1024u);", pong)
         self.assertIn("nw_wifi_buffer_stats_get(&bs);", pong)
 
         wifi = (REPO / "package/YudiWifiPlatform.cpp").read_text(encoding="utf-8")
-        self.assertIn("if (burst < 255u)", wifi)
-        self.assertIn("warm ? 50u : 1000u", wifi)
+        self.assertIn("if (burst < 1023u)", wifi)
+        self.assertIn("warm ? 10u : 1000u", wifi)
 
         patcher = (REPO / "scripts/patch_unixnu_sm8475.py").read_text(encoding="utf-8")
         self.assertIn("patch_outside_window_cache_sync", patcher)

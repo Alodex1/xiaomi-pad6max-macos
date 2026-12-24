@@ -93,6 +93,7 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 #if XNU_TARGET_OS_OSX
     " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget"
     " gpu-owned-coherent=1 gpu-bundle-system=1 disable-watchdogd=1 offline-legacy-cpu-present=1 offline-key-events=1 gop-timed-present=1 adsp=2 battery=1 audio=5 audio-smmu=1"
+    " gpu-dcvs-span=1 gpu-dcvs-min=1 gpu-dcvs-active-min=5 gpu-dcvs-display-top=1 gpu-dcvs-boost-ms=1000 cpufreq-d1-lmh-cap=0 cpufreq-frame-pct=80 cpufreq-boost-ms=1500"
 #endif
     ;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -102,21 +103,45 @@ static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__c
  "com.apple.siriknowledged,com.apple.siriactionsd,com.apple.suggestd,com.apple.triald,"
  "com.apple.triald.system,com.apple.SubmitDiagInfo,com.apple.routined,com.apple.homeenergyd,"
  "com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,"
- "com.apple.duetexpertd,com.apple.photoanalysisd,com.apple.mediaanalysisd";
+ "com.apple.duetexpertd,com.apple.photoanalysisd,com.apple.mediaanalysisd,"
+ "com.apple.mlhostd,com.apple.biomesyncd,com.apple.softwareupdated,com.apple.mobile.softwareupdated,"
+ "com.apple.metadata.mds,com.apple.metadata.mds.index,com.apple.metadata.mds.scan,"
+ "com.apple.metadata.mds.spindump,com.apple.icloud.searchpartyd,"
+ "com.apple.analyticsd,com.apple.osanalytics.osanalyticshelper,com.apple.wifianalyticsd,"
+ "com.apple.memoryanalyticsd,com.apple.audioanalyticsd,com.apple.ecosystemanalyticsd,"
+ "com.apple.systemmigrationd,com.apple.prngseedd,com.apple.uarppersonalizationd,"
+ "com.apple.macos.studentd,com.apple.geoanalyticsd,com.apple.CommCenter";
 // Curated macOS per-user bloat LaunchAgents (disabled in disabled.<uid>.plist + RemovableServices,
 // overridable via `disable-agents=0` or `launchctl enable gui/<uid>/<label>`). Keeps Widgets (chronod),
-// Weather, Apple ID (akd/cdpd/accountsd/apsd/secd/cloudd), App Store, Trackpad, Wi-Fi, BT & Audio 100% enabled.
+// Weather, Apple ID (akd/cdpd/accountsd/apsd/secd/cloudd/identityservicesd), App Store, mobileassetd,
+// Trackpad, Wi-Fi, BT & Audio 100% enabled.
 static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.mediaanalysisd,com.apple.photoanalysisd,com.apple.corespotlightd,"
  "com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,"
- "com.apple.Siri.agent,com.apple.assistantd,com.apple.siriactionsd,com.apple.siriknowledged,"
- "com.apple.siriinferenced,com.apple.intelligenceplatformd,com.apple.intelligenceflowd,"
+ "com.apple.spotlightknowledged.importer,com.apple.hybridsearchd,"
+ "com.apple.Siri.agent,com.apple.assistantd,com.apple.assistant_service,"
+ "com.apple.siriactionsd,com.apple.siriknowledged,com.apple.siriinferenced,"
+ "com.apple.sirittsd,com.apple.siri.context.service,com.apple.SiriTTSTrainingAgent,"
+ "com.apple.siriappintentsd,com.apple.siriusergroundingd,"
+ "com.apple.campo,com.apple.CampoRemoteService,com.apple.visualintelligenced,"
+ "com.apple.imageplaygroundd,com.apple.intelligenceplatformd,com.apple.intelligenceflowd,"
+ "com.apple.mlhostd,com.apple.BiomeAgent,com.apple.biomesyncd,"
  "com.apple.duetexpertd,com.apple.suggestd,com.apple.parsecd,com.apple.homed,"
- "com.apple.homeenergyd,com.apple.heard,com.apple.triald,com.apple.routined,"
- "com.apple.tipsd,com.apple.ap.adprivacyd,com.apple.ap.promotedcontentd,"
+ "com.apple.homeenergyd,com.apple.heard,com.apple.accessibility.heard,"
+ "com.apple.accessibility.axassetsd,com.apple.accessibility.AXVisualSupportAgent,"
+ "com.apple.AssistiveControl,com.apple.AccessibilityVisualsAgent,"
+ "com.apple.telephonyutilities.callservicesd,com.apple.CommCenter,"
+ "com.apple.SoftwareUpdateNotificationManager,com.apple.icloud.searchpartyuseragent,"
+ "com.apple.geod,com.apple.geodMachServiceBridge,com.apple.geoanalyticsd,"
+ "com.apple.CoreLocationAgent,com.apple.knowledge-agent,com.apple.knowledgeconstructiond,"
+ "com.apple.analyticsagent,com.apple.inputanalyticsd,"
+ "com.apple.cloudphotod,com.apple.photolibraryd,com.apple.CloudPhotosConfiguration,"
+ "com.apple.AMPLibraryAgent,com.apple.newsd,com.apple.peopled,com.apple.studentd,"
+ "com.apple.triald,com.apple.routined,com.apple.tipsd,"
+ "com.apple.ap.adprivacyd,com.apple.ap.promotedcontentd,"
  "com.apple.rtcreportingd,com.apple.ReportMemoryException";
 #endif
-static char policy[6144],jobs[1024],enable_jobs[256];
+static char policy[16384],jobs[1024],enable_jobs[256];
 volatile int sheng_watchdog_policy_status=-1;
 
 // setup=1 or data-reset=2 (the install entry's "show Hello" choice): remove Setup's completion flags once, so this boot shows the Hello page.
@@ -160,7 +185,7 @@ static int job_in_list(const char *list,const char *start,size_t len) {
 }
 
 static int labels_valid(const char *labels) {
- for(const char *c=labels;*c;++c)if(!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-'||*c==','))return 0;
+ for(const char *c=labels;*c;++c)if(!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-'||*c=='_'||*c==','))return 0;
  return 1;
 }
 
@@ -203,7 +228,7 @@ static int policy_write_file(proc_t p,uint64_t scratch,const char *path,const ch
 // disable-jobs, macos_disabled_jobs, macos_disabled_agents and disable-agents added; every other process keeps Apple's list and SIP stays on.
 static const char launchd_list[] __attribute__((section("__DATA_CONST,__const"))) = "/System/Library/Sandbox/com.apple.xpc.launchd.rootless.plist";
 static const char launchd_view[] __attribute__((section("__DATA_CONST,__const"))) = "/private/var/db/com.apple.xpc.launchd/removable.plist";
-static char agent_jobs[1024],launchd_text[32768];
+static char agent_jobs[4096],launchd_text[65536];
 static int launchd_view_pending;
 volatile int sheng_launchd_view_status=-1,sheng_launchd_view_served,sheng_launchd_view_labels,sheng_launchd_user_files;
 

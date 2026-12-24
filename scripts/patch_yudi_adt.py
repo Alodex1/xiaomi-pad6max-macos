@@ -136,6 +136,12 @@ def main() -> int:
         help="Ensure /defaults has insecure_hpr=1 and fp-identity-scrambler-version=2 for ACM KE[0] and FairPlay Streaming",
     )
     ap.add_argument(
+        "--maxvnodes",
+        type=int,
+        default=None,
+        help="Set /defaults/kern.maxvnodes (e.g. 65536 to double hot VFS vnode cache for faster app launches)",
+    )
+    ap.add_argument(
         "--verify-roundtrip",
         action="store_true",
         help="Verify lossless parse -> serialize byte identity before patching",
@@ -185,6 +191,16 @@ def main() -> int:
         defaults.set_property("insecure_hpr", struct.pack("<I", 1))
         defaults.set_property("fp-identity-scrambler-version", struct.pack("<I", 2))
         print("Set /defaults/insecure_hpr=1 and /defaults/fp-identity-scrambler-version=2")
+
+    if args.maxvnodes is not None:
+        if args.maxvnodes < 16384 or args.maxvnodes > 262144:
+            raise SystemExit(f"ERROR: --maxvnodes out of safe range [16384..262144]: {args.maxvnodes}")
+        defaults = root.find("/defaults")
+        if defaults is None:
+            defaults = AdtNode(properties=[("name", 0, b"defaults\x00")])
+            root.children.append(defaults)
+        defaults.set_property("kern.maxvnodes", struct.pack("<I", args.maxvnodes))
+        print(f"Set /defaults/kern.maxvnodes={args.maxvnodes}")
 
     if args.output is not None:
         out_bytes = serialize_adt(root)

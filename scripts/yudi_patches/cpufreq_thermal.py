@@ -71,6 +71,10 @@ CF_REPLS = [
     ('    gBoostEnabled = (boostEn != 0);',
      '    // SM8475 yudi: ignore PE_builtin_boot_args cpufreq-boost=1 (SM8475 3.19 GHz is already non-turbo); only enable turbo if cpufreq-boost=2.\n'
      '    gBoostEnabled = (boostEn >= 2u) ? boostEn : 0u;'),
+    # Wave 4 CPU turbo: lower hispeed jump threshold 75% -> 45% so app launches and burst workloads
+    # jump immediately to full cluster clocks (2.02 / 2.75 / 3.19 GHz) in a single 16 ms window.
+    ('            if (busy[d] < 750) {',
+     '            if (busy[d] < 450) {'),
 ]
 
 TH_HREPLS = [
