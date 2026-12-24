@@ -24,7 +24,7 @@ extern "C" int yudi_backlight_is_asleep(void) __attribute__((weak_import));
 extern "C" void yudi_touch_request_reload(void) __attribute__((weak_import));
 extern "C" void yudi_touch_check_alive(void) __attribute__((weak_import));
 extern "C" void yudi_dpu_vblank_suspend(bool suspend) __attribute__((weak_import));
-extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
+extern "C" volatile uint32_t sheng_system_sleeping = 0u;
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 
 namespace {
@@ -360,8 +360,7 @@ void panelEsdWorker(void *, wait_result_t) {
     for (;;) {
         IOSleep(500);
         const int32_t curBl = (&native_backlight_stats) ? native_backlight_stats[2] : -1;
-        const bool sysSleep = (&sheng_system_sleeping) &&
-                              (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
+        const bool sysSleep = (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
         const bool asleep = sysSleep || (curBl == 0) || (curBl > 0 && curBl < 100) ||
                             (yudi_backlight_is_asleep && yudi_backlight_is_asleep() != 0);
         // Detect display wake (backlight 0 -> >0) and verify NT36532 touch firmware survived sleep
@@ -503,8 +502,7 @@ extern "C" void sheng_display_standby_notify(bool off) {
 
 extern "C" bool sheng_display_standby_wait_awake(void) {
     if (__atomic_load_n(&gDisplayStandbySleep, __ATOMIC_ACQUIRE) != 0u) return false;
-    if ((&sheng_system_sleeping) &&
-        __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u) {
+    if (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u) {
         return false;
     }
     return true;
@@ -512,11 +510,13 @@ extern "C" bool sheng_display_standby_wait_awake(void) {
 
 extern "C" void sheng_display_standby_sleep_quiesce(void) {
     __atomic_store_n(&gDisplayStandbySleep, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
     if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(true);
 }
 
 extern "C" void sheng_display_standby_wake_async(void) {
     __atomic_store_n(&gDisplayStandbySleep, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&gDisplayStandbyOff, 0u, __ATOMIC_RELEASE);
     if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(false);
     if (yudi_touch_check_alive) yudi_touch_check_alive();

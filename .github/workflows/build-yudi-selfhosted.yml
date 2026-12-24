@@ -6,7 +6,7 @@ on:
       core_ref:
         description: UniXNU core branch or commit
         type: string
-        default: main
+        default: 6a8a363
       clean_build:
         description: Wipe cached XNU object tree before compiling
         type: boolean
@@ -667,7 +667,14 @@ jobs:
           p.write_text(t_norm.replace(old, new, 1), encoding="utf-8")
           print("Patched ShengAudioPlugIn.c with responsive perceptual volume curve (-26..0 dB, s^0.55)")
           PYVOL
-            UNIXNU_PAGE_SIZE="$YUDI_HAL_PAGESIZE" python3 UniXNU-sheng/scripts/build-sheng-audio-hal.py artifacts/audio-hal arm64e-apple-macos27.0
+            python3 UniXNU-sheng/scripts/build-sheng-audio-hal.py artifacts/audio-hal arm64e-apple-macos27.0
+            if [ "$YUDI_HAL_PAGESIZE" != "4096" ]; then
+              codesign --force --sign - --pagesize "$YUDI_HAL_PAGESIZE" --identifier org.unixnu.sheng.audio artifacts/audio-hal/ShengAudio.driver
+              codesign --verify --strict artifacts/audio-hal/ShengAudio.driver
+              HAL_CDHASH=$(codesign --display --verbose=4 artifacts/audio-hal/ShengAudio.driver 2>&1 | awk -F= '/^CDHash=/{print $2}')
+              printf '{\n  "cdhash": "%s",\n  "pagesize": %s\n}\n' "$HAL_CDHASH" "$YUDI_HAL_PAGESIZE" > artifacts/audio-hal/trust.json
+              echo "Re-signed ShengAudio.driver for ${YUDI_HAL_PAGESIZE}B pages: CDHash=$HAL_CDHASH"
+            fi
             git -C UniXNU-sheng checkout -- hal/ShengAudioPlugIn.c || true
           fi
 
@@ -692,7 +699,7 @@ jobs:
           </dict>
           </plist>
           PLIST
-              codesign --force --sign - --pagesize "$YUDI_HAL_PAGESIZE" artifacts/YudiStats.app/Contents/MacOS/YudiStats 2>/dev/null || codesign --force --sign - artifacts/YudiStats.app || true
+              codesign --force --sign - --pagesize "$YUDI_HAL_PAGESIZE" artifacts/YudiStats.app 2>/dev/null || codesign --force --sign - artifacts/YudiStats.app || true
             fi
           fi
 
