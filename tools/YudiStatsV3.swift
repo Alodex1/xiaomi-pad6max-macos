@@ -21,6 +21,13 @@ final class SystemStatsModel: ObservableObject {
     var cpuPercent: Double = 0
     var cpuUser: Double = 0
     var cpuSys: Double = 0
+    var cpuTempC: Double = 0
+    var cpuFreqRangeText: String = "--"
+    var cpuClusterText: String = "--"
+    var gpuTempC: Double = 0
+    var gpuFreqMHz: Int = 0
+    var gpuBusyPct: Int = 0
+    var socTempC: Double = 0
     var cpuHistory: [Double] = Array(repeating: 0, count: 40)
     var loadAvg: String = "0.00 / 0.00 / 0.00"
 
@@ -472,13 +479,14 @@ final class SystemStatsModel: ObservableObject {
         }
         if isPopoverVisible || forceFull {
             sampleUptime()
+            sampleHardwareTelemetry()
             if forceFull || (now - lastWifiTime) >= 6.0 {
                 sampleWifiInfo()
                 lastWifiTime = now
             }
             sampleDisplayInfo()
             sampleSlpiSensors()
-            if forceFull || (now - lastBattTime) >= 6.0 {
+            if forceFull || (now - lastBattTime) >= 3.0 {
                 sampleBattery()
                 lastBattTime = now
             }
@@ -647,6 +655,62 @@ final class SystemStatsModel: ObservableObject {
             diskTotalGB = total / 1_000_000_000.0
             diskUsedGB = used / 1_000_000_000.0
             diskPercent = total > 0 ? Int((used * 100.0 / total).rounded()) : 0
+        }
+    }
+
+    private func sampleHardwareTelemetry() {
+        var sz: Int = 0
+        guard sysctlbyname("kern.yudi_telemetry", nil, &sz, nil, 0) == 0, sz > 1, sz <= 4096 else {
+            return
+        }
+        var buf = [CChar](repeating: 0, count: sz + 1)
+        guard sysctlbyname("kern.yudi_telemetry", &buf, &sz, nil, 0) == 0 else {
+            return
+        }
+        let text = String(cString: buf)
+        var d0Khz = 0, d1Khz = 0, d2Khz = 0
+        for rawLine in text.split(separator: "\n") {
+            let line = String(rawLine)
+            func intField(_ prefix: String) -> Int? {
+                guard let r = line.range(of: prefix) else { return nil }
+                let tail = line[r.upperBound...]
+                let token = tail.prefix { $0 == "-" || ($0 >= "0" && $0 <= "9") }
+                return Int(token)
+            }
+            if line.hasPrefix("thermal ") {
+                let t0 = intField("d0=") ?? 0
+                let t1 = intField("d1=") ?? 0
+                let t2 = intField("d2=") ?? 0
+                let tc = intField("cpuss=") ?? 0
+                let tg = intField("gpu=") ?? 0
+                let to = intField("other=") ?? 0
+                let peakCpuMc = max(t0, max(t1, max(t2, tc)))
+                if peakCpuMc > 1000 && peakCpuMc < 130000 {
+                    cpuTempC = Double(peakCpuMc) / 1000.0
+                }
+                if tg > 1000 && tg < 130000 {
+                    gpuTempC = Double(tg) / 1000.0
+                }
+                if to > 1000 && to < 130000 {
+                    socTempC = Double(to) / 1000.0
+                }
+            } else if line.hasPrefix("gpu ") {
+                if let m = intField("mhz="), m >= 0 { gpuFreqMHz = m }
+                if let b = intField("busy="), b >= 0 { gpuBusyPct = min(100, b) }
+            } else if line.hasPrefix("d0 ") {
+                d0Khz = intField("state_khz=") ?? intField("vote_khz=") ?? 0
+            } else if line.hasPrefix("d1 ") {
+                d1Khz = intField("state_khz=") ?? intField("vote_khz=") ?? 0
+            } else if line.hasPrefix("d2 ") {
+                d2Khz = intField("state_khz=") ?? intField("vote_khz=") ?? 0
+            }
+        }
+        let freqs = [d0Khz, d1Khz, d2Khz].filter { $0 > 0 }
+        if let lo = freqs.min(), let hi = freqs.max() {
+            cpuFreqRangeText = String(format: "%.2f – %.2f GHz", Double(lo) / 1_000_000.0, Double(hi) / 1_000_000.0)
+        }
+        if d0Khz > 0 && d1Khz > 0 && d2Khz > 0 {
+            cpuClusterText = String(format: "E %.2f · M %.2f · X2 %.2f G", Double(d0Khz) / 1e6, Double(d1Khz) / 1e6, Double(d2Khz) / 1e6)
         }
     }
 
@@ -822,7 +886,7 @@ struct DashboardView: View {
                     HStack(spacing: 6) {
                         Text("Xiaomi Pad 6 Max 14")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("v3.10")
+                        Text("v3.11")
                             .font(.system(size: 10, weight: .medium))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Color.primary.opacity(0.08))
@@ -855,15 +919,33 @@ struct DashboardView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(.secondary)
                         Spacer()
+                        if model.cpuTempC > 1.0 {
+                            Text(String(format: "%.1f°C", model.cpuTempC))
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(model.cpuTempC >= 75 ? .red : (model.cpuTempC >= 58 ? .orange : .green))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background((model.cpuTempC >= 75 ? Color.red : (model.cpuTempC >= 58 ? Color.orange : Color.green)).opacity(0.14))
+                                .cornerRadius(4)
+                        }
                         Text("\(Int(model.cpuPercent.rounded()))%")
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                     }
                     SparklineView(values: model.cpuHistory, maxVal: 100, color: .blue)
                         .frame(height: 22)
+                    if model.cpuFreqRangeText != "--" || model.cpuTempC > 1.0 {
+                        Text(model.cpuTempC > 1.0 ? "\(model.cpuFreqRangeText) · \(String(format: "%.1f°C", model.cpuTempC))" : model.cpuFreqRangeText)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
                     Divider().opacity(0.4)
                     statRow("负载", model.loadAvg)
                     statRow("占比", String(format: "用户 %.0f%% · 系统 %.0f%%", model.cpuUser, model.cpuSys))
-                    statRow("芯片", model.cpuBrand)
+                    if model.cpuClusterText != "--" {
+                        statRow("核心", model.cpuClusterText)
+                    } else {
+                        statRow("芯片", model.cpuBrand)
+                    }
                 }
                 .padding(10)
                 .background(Color.primary.opacity(0.045))
@@ -938,6 +1020,14 @@ struct DashboardView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(.green)
                     Spacer()
+                    if model.battTempC > 1.0 {
+                        Text(String(format: "🌡 %.1f°C", model.battTempC))
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(model.battTempC >= 42 ? .red : (model.battTempC >= 36 ? .orange : .blue))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background((model.battTempC >= 42 ? Color.red : (model.battTempC >= 36 ? Color.orange : Color.blue)).opacity(0.14))
+                            .cornerRadius(6)
+                    }
                     Text(model.battExternal ? String(format: "⚡ 供电 %.1f W", model.battWatts) : String(format: "⚡ %.1f W", model.battWatts))
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 7).padding(.vertical, 2)
@@ -951,7 +1041,10 @@ struct DashboardView: View {
                     statRow("外部输入", String(format: "%.2f V · %.2f A (上限 %.1fW)", model.adapterVolts, model.adapterAmps, max(model.adapterMaxWatts, model.adapterLiveWatts)))
                 }
                 statRow("电芯电压 / 电流", String(format: "%.2f V · %+.2f A (%+.1fW)", model.battVolts, model.battAmps, model.battCellWatts))
-                statRow("电池", String(format: "健康 %d%% · 循环 %d 次 · %.1f°C", model.battHealth, model.battCycles, model.battTempC))
+                statRow("电池温度 / 机身", model.socTempC > 1.0
+                        ? String(format: "电池 %.1f°C · 机身 %.1f°C", model.battTempC, model.socTempC)
+                        : String(format: "电池 %.1f°C", model.battTempC))
+                statRow("电池健康", String(format: "健康 %d%% · 循环 %d 次", model.battHealth, model.battCycles))
             }
             .padding(10)
             .background(Color.primary.opacity(0.045))
@@ -963,7 +1056,12 @@ struct DashboardView: View {
                     Label("硬件与系统", systemImage: "desktopcomputer")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(.blue)
-                    statRow("GPU", model.gpuModel)
+                    statRow("处理器", model.cpuTempC > 1.0 ? String(format: "%@ · %.1f°C", model.cpuBrand, model.cpuTempC) : model.cpuBrand)
+                    statRow("GPU", model.gpuTempC > 1.0
+                            ? (model.gpuFreqMHz > 0
+                               ? String(format: "Adreno 730 · %d MHz · %.1f°C (%d%%)", model.gpuFreqMHz, model.gpuTempC, model.gpuBusyPct)
+                               : String(format: "Adreno 730 · %.1f°C · NativeMetal", model.gpuTempC))
+                            : model.gpuModel)
                     statRow("屏幕", "\(model.displayInfo) (\(model.displayAngle)°)")
                     if model.slpiStage >= 12 {
                         statRow("环境光", model.alsDisplayText)

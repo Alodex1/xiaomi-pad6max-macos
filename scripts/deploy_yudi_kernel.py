@@ -31,7 +31,7 @@ SSH_KEY = Path.home() / ".ssh/yudi_ed25519"
 TABLET_IP = "192.168.2.162"
 GH_REPO = "a414339491-source/xiaomi-pad6max-macos"
 
-DEFAULT_FALLBACK_DIR = SCRATCH / "assets/flashable-26C5035r/stage82-4k-novb"
+DEFAULT_FALLBACK_DIR = SCRATCH / "assets/flashable-26C5035r/stage86-16k-noisland"
 
 DEFAULT_KERNEL_ARGS = (
     "-v vc-text=1 kt_fixed_zones=120 use_contiguous_hint=0 "
@@ -130,12 +130,12 @@ def pack_boot_image(
         return f"/workspace/yudi/{rel}"
 
     gpu_addon = gpu_addon_override or (
-        SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v5-p16384/desktop-addon-bt-lean.bin"
+        SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v6-p16384/desktop-addon-bt-lean.bin"
         if page_size == 16384
         else SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v4-p4096/desktop-addon-bt-lean.bin"
     )
     trustcache = trustcache_override or (
-        SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v5-bt-audio16k-p16384.bin"
+        SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v6-bt-audio16k-p16384.bin"
         if page_size == 16384
         else SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v4-bt-audio-p4096.bin"
     )
