@@ -42,6 +42,7 @@ static bool gSlpiGlinkStarted = false;
 static QcomSmemPartition gSlpiPart = {};
 static QcomSmp2p gSlpiP2p = {};
 static int gSlpiStopEntry = -1;
+static int gSlpiSleepEntry = -1;
 static uint32_t gSlpiSlave = 0;
 static QcomGlink gSlpiGlink = {};
 static QcomGlinkChannel *gSlpiIpcrtr = nullptr;
@@ -191,10 +192,10 @@ static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, cons
 
     QshEventParsed ev;
     const int prc = qsh_pb_parse_client_event(pb, pb_len, &ev);
-    if (native_slpi_stats[15] <= 12) {
-        IOLog("[YUDI-SLPI] ind#%d pb=%zu prc=%d ev=%u msg=%u suids=%u dt='%s' err=%u has_s=%d has_d=%d\n",
-              native_slpi_stats[15], pb_len, prc, ev.ev_count, ev.last_msg_id, ev.suid_count,
-              ev.suid_data_type, ev.error_code, ev.has_suid_resp, ev.has_sensor_data);
+    if (native_slpi_stats[15] <= 16) {
+        IOLog("[YUDI-SLPI] ind#%d pb=%zu prc=%d ev=%u msg=%u src=0x%08x suids=%u dt='%s' err=%u has_s=%d has_d=%d dc=%u\n",
+              native_slpi_stats[15], pb_len, prc, ev.ev_count, ev.last_msg_id, (uint32_t)ev.src_suid.low,
+              ev.suid_count, ev.suid_data_type, ev.error_code, ev.has_suid_resp, ev.has_sensor_data, ev.data_count);
     }
     if (prc != 0) return;
 
@@ -203,21 +204,22 @@ static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, cons
             gSlpiAlsSuid = ev.found_suid;
             gSlpiHasAls = true;
             native_slpi_accel[5] = 1;
-            IOLog("[YUDI-SLPI] ALS SUID FOUND! lo=0x%llx hi=0x%llx -> enabling!\n",
+            IOLog("[YUDI-SLPI] ALS SUID FOUND! lo=0x%llx hi=0x%llx -> enabling (APSS+WAKEUP)!\n",
                   (unsigned long long)gSlpiAlsSuid.low, (unsigned long long)gSlpiAlsSuid.high);
             uint8_t req[128];
-            const size_t n = qsh_pb_encode_on_change_enable(req, sizeof(req), gSlpiAlsSuid);
+            size_t n = qsh_pb_encode_client_req_ex(req, sizeof(req), gSlpiAlsSuid, QSH_MSGID_STD_ON_CHANGE_CFG,
+                                                   QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP, nullptr, 0u);
             if (n && slpiSendPb(req, n) == 0) gSlpiAlsEnabled = true;
         } else if (!strcmp(ev.suid_data_type, "accel") && (ev.found_suid.low || ev.found_suid.high) && !gSlpiHasAccel) {
             gSlpiAccelSuid = ev.found_suid;
             gSlpiHasAccel = true;
             native_slpi_accel[6] = 1;
-            IOLog("[YUDI-SLPI] ACCEL SUID FOUND! lo=0x%llx hi=0x%llx -> enabling 10Hz!\n",
+            IOLog("[YUDI-SLPI] ACCEL SUID FOUND! lo=0x%llx hi=0x%llx -> enabling 10Hz (APSS+WAKEUP)!\n",
                   (unsigned long long)gSlpiAccelSuid.low, (unsigned long long)gSlpiAccelSuid.high);
             uint8_t req[128];
             const size_t n = qsh_pb_encode_sensor_cfg_ex(req, sizeof(req), gSlpiAccelSuid,
                                                          0x41200000u /* 10.0f Hz */,
-                                                         QSH_CLIENT_PROC_APSS, QSH_DELIVERY_NO_WAKEUP);
+                                                         QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP);
             if (n && slpiSendPb(req, n) == 0) gSlpiAccelEnabled = true;
         }
         return;
@@ -230,6 +232,10 @@ static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, cons
                 native_slpi_stats[10] = (int32_t)mlux;
                 native_slpi_stats[11] = native_slpi_stats[11] + 1;
                 native_slpi_stats[0] = 12;
+                if (native_slpi_stats[11] <= 5) {
+                    IOLog("[YUDI-SLPI] LIVE ALS #%d: %u mlux (%u.%03u lux)\n",
+                          native_slpi_stats[11], mlux, mlux / 1000u, mlux % 1000u);
+                }
             }
         } else if (gSlpiHasAccel && ev.data_count >= 3u && qsh_suid_eq(ev.src_suid, gSlpiAccelSuid)) {
             const int32_t ax = slpiF32BitsToMilli(ev.data_bits[0]);
@@ -241,6 +247,10 @@ static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t, uint32_t, uint32_t, cons
             native_slpi_accel[3] = slpiAccelToOrientation(ax, ay, az);
             native_slpi_accel[4] = native_slpi_accel[4] + 1;
             native_slpi_stats[0] = 12;
+            if (native_slpi_accel[4] <= 5) {
+                IOLog("[YUDI-SLPI] LIVE ACCEL #%d: ax=%d ay=%d az=%d mm/s^2 rot=%d\n",
+                      native_slpi_accel[4], ax, ay, az, native_slpi_accel[3]);
+            }
         }
     }
 }
@@ -472,6 +482,8 @@ static void slpiBringUp() {
     if (!outItem) { release(gSlpiImage); slpiFail(3, -2); return; }
     qcom_smp2p_init_out(&gSlpiP2p, reinterpret_cast<volatile uint32_t *>(outItem), 0, kSlpiRemotePid);
     gSlpiStopEntry = qcom_smp2p_add_entry(&gSlpiP2p, "master-kernel");
+    gSlpiSleepEntry = qcom_smp2p_add_entry(&gSlpiP2p, "sleepstate");
+    if (gSlpiSleepEntry >= 0) (void)qcom_smp2p_update(&gSlpiP2p, gSlpiSleepEntry, 1u, 1u); /* APSS awake */
     wr(gIpcc, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(kSlpiIpccClient, QCOM_IPCC_SIGNAL_SMP2P));
     wr(gIpcc, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(kSlpiIpccClient, QCOM_IPCC_SIGNAL_GLINK_QMP));
     slpiKickSmp2p();
