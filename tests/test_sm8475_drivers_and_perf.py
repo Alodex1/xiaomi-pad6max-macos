@@ -398,6 +398,34 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("NM_A730_SYSMEM_COLOR_CCU_OFFSET", nm_patch)
         self.assertIn("UINT32_C(0x00100000)", nm_patch)
 
+    def test_batch1_vblank_dcvs_log_gating_and_aks_policy(self) -> None:
+        vb = (REPO / "package/YudiDpuVblank.cpp").read_text(encoding="utf-8")
+        self.assertIn("0x0ae00000ULL", vb)
+        self.assertIn("0x0ae01000ULL", vb)
+        self.assertIn("32u + 83u", vb)
+        self.assertIn("(1u << 27)", vb)
+        self.assertIn("sheng_dpu_vblank_register", vb)
+        self.assertIn("kSpuriousLimit", vb)
+
+        stg = (REPO / "scripts/stage_yudi_device.py").read_text(encoding="utf-8")
+        self.assertIn('gpu-log', stg)
+        self.assertIn("if (diagnostics && second % 10 == 0) log_traffic();", stg)
+        self.assertIn("unixnu_aks_diag", stg)
+
+        pol = (REPO / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
+        # Ensure Apple ID critical daemons are NOT in macOS default disable-jobs
+        m_start = pol.index('disable-jobs=com.apple.ReportMemoryException')
+        m_end = pol.index('\n#else', m_start)
+        macos_disable = pol[m_start:m_end]
+        for crit in ("com.apple.adid", "com.apple.identityservicesd", "com.apple.fairplayd", "com.apple.akd", "com.apple.apsd"):
+            self.assertNotIn(crit, macos_disable)
+        self.assertIn("jobs[1024]", pol)
+
+        bld = (REPO / "scripts/build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
+        self.assertIn("YudiDpuVblank.cpp", bld)
+        self.assertIn("YudiDpuVblank.o", bld)
+        self.assertIn("__attribute__((weak)) void sheng_gpu_note_display_wait", bld)
+
 
 if __name__ == "__main__":
     unittest.main()

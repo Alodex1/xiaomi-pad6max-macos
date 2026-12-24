@@ -570,10 +570,7 @@ extern "C" bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **
 extern "C" bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *comp_desc, bool cur_active) { return !cur_active && !comp_desc; }
 extern "C" void sheng_display_standby_notify(bool) {}
 extern "C" bool sheng_display_standby_wait_awake(void) { return true; }
-extern "C" int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
-extern "C" void sheng_dpu_vblank_arm(bool) {}
-extern "C" uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
-extern "C" void sheng_gpu_note_display_wait(void) {}
+extern "C" __attribute__((weak)) void sheng_gpu_note_display_wait(void) {}
 ''')
 compile_cpp(support, OUT / 'LegacyDisplaySupport27.o')
 
@@ -1218,6 +1215,7 @@ dpu_txt = dpu_txt.replace('kMdpBytes = 0x8f000;', 'kMdpBytes = 0x83000;', 1)
 dpu_txt = dpu_txt.replace('for (unsigned p = 0; p < 10; ++p) {', 'for (unsigned p = 0; p < 8; ++p) {', 1)
 dpu_src.write_text(dpu_txt)
 compile_cpp(dpu_src, CF_OUT / 'DisplayTimingProbe.o', ('-I', str(KITS), '-mgeneral-regs-only', '-Wno-unused-function'))
+compile_cpp(KITS / 'YudiDpuVblank.cpp', CF_OUT / 'YudiDpuVblank.o', ('-I', str(KITS), '-mgeneral-regs-only', '-Wno-unused-function'))
 print('CpuFreq+Thermal+DPU: compiled SM8475 3-cluster EPSS governor + L3 DCVS + 2xTSENS v2 + DPU 8.0 inspector')
 
 # SM8475 (yudi) ADSP (PAS 1, no PAS 36 DTB) + GLINK + PMIC Battery (IOPMPowerSource)
@@ -1818,7 +1816,7 @@ run(['xcrun', 'ar', 'rcs', archive,
      KBD_OUT / 'Wn8030.o', KBD_OUT / 'KeyboardProbe.o',
      BL_OUT / 'GeniI2c.o', BL_OUT / 'BacklightProbe.o', BL_OUT / 'YudiPanelEsd.o', bl_late,
      USB_OUT / 'QcomRpmh.o', usb_late, USB_OUT / 'usb-bindings.o', USB_OUT / 'usb-addresses.o', USB_OUT / 'YudiUsbCdc.o', USB_OUT / 'UsbProbe.o',
-     CF_OUT / 'CpuFreqProbe.o', CF_OUT / 'ThermalProbe.o', CF_OUT / 'DisplayTimingProbe.o',
+     CF_OUT / 'CpuFreqProbe.o', CF_OUT / 'ThermalProbe.o', CF_OUT / 'DisplayTimingProbe.o', CF_OUT / 'YudiDpuVblank.o',
      ADSP_OUT / 'AdspProbe.o', ADSP_OUT / 'YudiHwProbe.o', *adsp_c_objs,
      BATT_OUT / 'YudiBattmgr.o', BATT_OUT / 'YudiBatteryProbe.o', batt_late,
      AUDIO_OUT / 'YudiCs35l43.o', AUDIO_OUT / 'YudiAudioReach.o', AUDIO_OUT / 'ShengGpr.o', AUDIO_OUT / 'YudiAudioProbe.o', audio_late,

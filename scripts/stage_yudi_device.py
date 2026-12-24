@@ -203,7 +203,7 @@ GPU_POWER_PROBE_REPLS: list[tuple[str, str]] = [
     ),
     (
         "void setRow(unsigned slot, const char *text) {\n",
-        "void setRow(unsigned slot, const char *text) {\n    IOLog(\"[YUDI-GPU r%u] %s\\n\", slot, text);\n",
+        "void setRow(unsigned slot, const char *text) {\n    if (bootArg(\"gpu-log\", 0) != 0) IOLog(\"[YUDI-GPU r%u] %s\\n\", slot, text);\n",
     ),
     (
         "    IOSleep(10000);\n    native_gpu_power_stage = 1;",
@@ -289,7 +289,15 @@ GPU_POWER_PROBE_REPLS: list[tuple[str, str]] = [
 ]
 
 BOOT_DIAG_EXPORT_C = """\
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
+#include <IOKit/IOLib.h>
 #include <stdint.h>
+#include <string.h>
+#include "AksDiagExport.h"
+
 volatile uint32_t boot_diag_files = 0;
 volatile uint32_t boot_diag_alloc = 0;
 volatile uint32_t boot_diag_skipped = 0;
@@ -297,6 +305,76 @@ volatile uint32_t boot_diag_errors = 0;
 uint64_t boot_diag_scan(uint64_t budget) { (void)budget; return 0; }
 int boot_diag_stream(int (*emit)(const void *, uint32_t, void *), void *ctx) { (void)emit; (void)ctx; return 0; }
 void boot_diag_shot_tick(unsigned sec) { (void)sec; }
+
+SYSCTL_DECL(_kern);
+#define YUDI_LOAD32(sym) (&(sym) ? __atomic_load_n(&(sym), __ATOMIC_RELAXED) : 0u)
+extern _Bool native_aks_state_enabled(void) __attribute__((weak_import));
+extern uint32_t native_aks_lock_state(void) __attribute__((weak_import));
+extern int native_aks_per_user_not_found(void) __attribute__((weak_import));
+extern volatile uint32_t native_keyevents_stage __attribute__((weak_import));
+extern volatile uint32_t native_keyevents_refused_opens __attribute__((weak_import));
+extern volatile uint32_t native_aks_opens __attribute__((weak_import));
+extern volatile uint32_t native_aks_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_user_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_overflow_calls __attribute__((weak_import));
+extern volatile uint32_t native_aks_last_overflow_sel __attribute__((weak_import));
+extern volatile uint32_t native_aks_sel_count[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile int32_t native_aks_sel_rc[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile uint32_t native_aks_user_sel_count[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile int32_t native_aks_user_sel_rc[SHENG_AKS_DIAG_SELECTORS] __attribute__((weak_import));
+extern volatile uint32_t native_aks_ring_seq __attribute__((weak_import));
+extern struct sheng_aks_ring_entry native_aks_ring[SHENG_AKS_DIAG_RING] __attribute__((weak_import));
+
+static int unixnu_aks_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  struct sheng_aks_diag *diag = IOMallocData(sizeof *diag);
+  char *text = IOMallocData(SHENG_AKS_DIAG_TEXT);
+  int error = ENOMEM;
+  if (diag && text) {
+    memset(diag, 0, sizeof *diag);
+    diag->enabled = &native_aks_state_enabled ? (uint32_t)native_aks_state_enabled() : 0u;
+    diag->stage = YUDI_LOAD32(native_keyevents_stage);
+    diag->lock_state = &native_aks_lock_state ? native_aks_lock_state() : 0u;
+    diag->per_user_not_found = &native_aks_per_user_not_found ? (uint32_t)(native_aks_per_user_not_found() > 0) : 0u;
+    diag->opens = YUDI_LOAD32(native_aks_opens);
+    diag->refused_opens = YUDI_LOAD32(native_keyevents_refused_opens);
+    diag->calls = YUDI_LOAD32(native_aks_calls);
+    diag->user_calls = YUDI_LOAD32(native_aks_user_calls);
+    diag->overflow_calls = YUDI_LOAD32(native_aks_overflow_calls);
+    diag->last_overflow_sel = YUDI_LOAD32(native_aks_last_overflow_sel);
+    for (unsigned s = 0; s < SHENG_AKS_DIAG_SELECTORS; ++s) {
+      if (&native_aks_sel_count) diag->count[s] = __atomic_load_n(&native_aks_sel_count[s], __ATOMIC_RELAXED);
+      if (&native_aks_sel_rc) diag->last_rc[s] = __atomic_load_n(&native_aks_sel_rc[s], __ATOMIC_RELAXED);
+      if (&native_aks_user_sel_count) diag->user_count[s] = __atomic_load_n(&native_aks_user_sel_count[s], __ATOMIC_RELAXED);
+      if (&native_aks_user_sel_rc) diag->last_user_rc[s] = __atomic_load_n(&native_aks_user_sel_rc[s], __ATOMIC_RELAXED);
+    }
+    if (&native_aks_ring_seq && &native_aks_ring) {
+      diag->ring_seq = __atomic_load_n(&native_aks_ring_seq, __ATOMIC_ACQUIRE);
+      for (unsigned i = 0; i < SHENG_AKS_DIAG_RING; ++i) {
+        const uint32_t seq = __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_ACQUIRE);
+        struct sheng_aks_ring_entry copy = {
+            .pid = __atomic_load_n(&native_aks_ring[i].pid, __ATOMIC_RELAXED),
+            .selector = __atomic_load_n(&native_aks_ring[i].selector, __ATOMIC_RELAXED),
+            .in_count = __atomic_load_n(&native_aks_ring[i].in_count, __ATOMIC_RELAXED),
+            .in0_i32 = __atomic_load_n(&native_aks_ring[i].in0_i32, __ATOMIC_RELAXED),
+            .rc = __atomic_load_n(&native_aks_ring[i].rc, __ATOMIC_RELAXED),
+        };
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (seq && __atomic_load_n(&native_aks_ring[i].seq, __ATOMIC_RELAXED) == seq) {
+          copy.seq = seq;
+          diag->ring[i] = copy;
+        }
+      }
+    }
+    const size_t length = sheng_aks_diag_text(diag, text, SHENG_AKS_DIAG_TEXT);
+    error = SYSCTL_OUT(req, text, length);
+  }
+  if (diag) IOFreeData(diag, sizeof *diag);
+  if (text) IOFreeData(text, SHENG_AKS_DIAG_TEXT);
+  return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_aks_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_aks_diag, "A",
+            "AppleKeyStoreState selector, per-user handle and recent-call telemetry");
 """
 
 DIAG_STUBS_PY = """\
@@ -568,10 +646,12 @@ def stage_device(
 
     patch_gpu_sources(yudi_dev, unixnu_dir)
 
-    # Branding: report WCN6855 (SM8475 ath11k) instead of upstream sheng's WCN7850
+    # Branding: report WCN6855 (SM8475 ath11k) instead of upstream sheng's WCN7850,
+    # and gate the 10-second 13-line wifi-net traffic dump behind log-wifi=1.
     for rel, old_s, new_s in (
         ("package/WifiAwdlCore.h", 'static const char kHwVer[] SHENG_AWDL_DC = "WCN7850";', 'static const char kHwVer[] SHENG_AWDL_DC = "WCN6855";'),
         ("package/WifiNet.cpp", 'type == kDriverVersion ? "nativewifi 1" : "WCN7850";', 'type == kDriverVersion ? "nativewifi 1" : "WCN6855";'),
+        ("package/WifiNet.cpp", 'check_input(); if (second % 10 == 0) log_traffic();', 'check_input(); if (diagnostics && second % 10 == 0) log_traffic();'),
     ):
         p = yudi_dev / rel
         if p.is_file():

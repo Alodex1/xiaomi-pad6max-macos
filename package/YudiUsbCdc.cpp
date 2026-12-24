@@ -63,6 +63,8 @@ extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_smmu[24] __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
+extern volatile uint64_t yudi_dpu_vblank_irqs __attribute__((weak_import));
+extern volatile uint32_t yudi_dpu_vblank_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_formats[10] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 size_t yudi_backlight_info(char *, size_t) __attribute__((weak_import));
@@ -766,6 +768,14 @@ static void handleConsoleCmd(const char *cmd) {
                      "direct fl=%u map=%u mfail=%u fb=%u slow=%u wait=%u\r\n",
                      native_legacy_direct[0], native_legacy_direct[1], native_legacy_direct[2],
                      native_legacy_direct[7], native_legacy_direct[3], native_legacy_direct[9]);
+            conPrint(buf);
+        }
+        if (&yudi_dpu_vblank_stats && &yudi_dpu_vblank_irqs) {
+            snprintf(buf, sizeof(buf),
+                     "vblank en=%u arm=%u irq=%llu fault=%u spur=%u susp=%u\r\n",
+                     yudi_dpu_vblank_stats[0], yudi_dpu_vblank_stats[1],
+                     (unsigned long long)yudi_dpu_vblank_irqs,
+                     yudi_dpu_vblank_stats[2], yudi_dpu_vblank_stats[3], yudi_dpu_vblank_stats[5]);
             conPrint(buf);
         }
     } else if (!strcmp(cmd, "buttons")) {
