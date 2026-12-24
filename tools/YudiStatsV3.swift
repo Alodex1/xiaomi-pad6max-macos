@@ -546,7 +546,8 @@ final class SystemStatsModel: ObservableObject {
 
     private func sampleMemory() {
         var stats = vm_statistics64()
-        var count = mach_msg_type_number_t(HOST_VM_INFO64_COUNT)
+        // XNU 12377 HOST_VM_INFO64_COUNT is 62 integer_t's (Xcode 27 SDK struct grew to 104).
+        var count = mach_msg_type_number_t(min(62, MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size))
         let kr = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
                 host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
