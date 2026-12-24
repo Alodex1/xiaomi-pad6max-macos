@@ -649,7 +649,7 @@ static void yudi_slpi_tick() {
     if (gSlpiBooted && native_slpi_stats[0] >= 7) {
         slpiServiceSmp2p();
         slpiServiceGlink();
-        slpiFrpcPumpTx();
+        slpiFrpcTick();
     }
 }
 

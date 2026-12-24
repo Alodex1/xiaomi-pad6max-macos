@@ -49,6 +49,8 @@ static struct {
     bool ready = false;
     uint8_t stage = 0;
     uint8_t txPending = 0;
+    uint32_t pd = QCOM_FASTRPC_PD_SENSORS;
+    uint32_t waitTicks = 0;
     uint32_t out0Off = 0;
     uint32_t defHandle = 0;
     SlpiFrpcDma dma{};
@@ -284,22 +286,24 @@ static void slpiFrpcPumpTx() {
 
 static void slpiFrpcQueueStage(uint8_t stage) {
     int rc = -1;
+    const uint32_t pd = gSlpiFrpc.pd;
+    const int32_t cid = (pd == QCOM_FASTRPC_PD_ROOT) ? 100 : (pd == QCOM_FASTRPC_PD_USER ? 102 : 103);
     if (stage == 1u) {
         rc = qcom_fastrpc_build_attach_pd(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 1u, 100, QCOM_FASTRPC_PD_ROOT, &gSlpiFrpc.msg);
     } else if (stage == 4u) {
-        rc = qcom_fastrpc_build_attach_sns(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 4u, 103, &gSlpiFrpc.msg);
+        rc = qcom_fastrpc_build_attach_pd(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 4u + pd, cid, pd, &gSlpiFrpc.msg);
     } else if (stage == 6u) {
-        rc = qcom_fastrpc_build_invoke0(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 6u, 103, QCOM_FASTRPC_PD_SENSORS,
+        rc = qcom_fastrpc_build_invoke0(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 6u, cid, pd,
                                         3u, 3u /* adsp_listener_init2 */, &gSlpiFrpc.msg);
     } else if (stage == 7u) {
-        rc = qcom_fastrpc_build_remotectl_open(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 7u, 103, QCOM_FASTRPC_PD_SENSORS,
+        rc = qcom_fastrpc_build_remotectl_open(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 7u, cid, pd,
                                                "adsp_default_listener", &gSlpiFrpc.out0Off, &gSlpiFrpc.msg);
     } else if (stage == 8u) {
-        rc = qcom_fastrpc_build_invoke0(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 8u, 103, QCOM_FASTRPC_PD_SENSORS,
+        rc = qcom_fastrpc_build_invoke0(gSlpiFrpc.dma.va, gSlpiFrpc.dma.pa, 8u, cid, pd,
                                         gSlpiFrpc.defHandle, 0u /* adsp_default_listener_register */, &gSlpiFrpc.msg);
     } else if (stage == 9u) {
         rc = qcom_flis_build_next2(&gSlpiFrpc.flis, gSlpiFrpc.heap.va, gSlpiFrpc.heap.pa,
-                                   103, QCOM_FASTRPC_PD_SENSORS, 0u, 0, 0u, &gSlpiFrpc.msg);
+                                   cid, pd, 0u, 0, 0u, &gSlpiFrpc.msg);
         if (rc == 0) {
             cleanToPoc(gSlpiFrpc.heap.va + FLIS_META_OFF, QCOM_FASTRPC_PAGE_SIZE);
             gSlpiFrpc.stage = stage;
@@ -318,6 +322,16 @@ static void slpiFrpcQueueStage(uint8_t stage) {
     }
 }
 
+static void slpiFrpcTick() {
+    slpiFrpcPumpTx();
+    if (gSlpiFrpc.stage == 2u && !gSlpiFrpc.txPending && gSlpiSvc400Up) {
+        if (++gSlpiFrpc.waitTicks >= 25u) { /* ~50ms after SNS_CLIENT_SVC (400) announced */
+            IOLog("[YUDI-SLPI-FRPC] svc400 up -> attaching pd=%u\n", gSlpiFrpc.pd);
+            slpiFrpcQueueStage(4u);
+        }
+    }
+}
+
 static void slpiFrpcState(void *, QcomGlinkChannel *, int up) {
     gSlpiFrpc.chUp = (up != 0);
     IOLog("[YUDI-SLPI-FRPC] fastrpcglink state up=%d ready=%d\n", up, gSlpiFrpc.ready ? 1 : 0);
@@ -333,6 +347,8 @@ static void slpiFrpcRx(void *, QcomGlinkChannel *, const uint8_t *rx, uint32_t l
     native_slpi_frpc[1] = rv;
 
     const uint8_t st = gSlpiFrpc.stage;
+    const uint32_t pd = gSlpiFrpc.pd;
+    const int32_t cid = (pd == QCOM_FASTRPC_PD_ROOT) ? 100 : (pd == QCOM_FASTRPC_PD_USER ? 102 : 103);
     if (st == 9u) {
         if (rv != 0) {
             IOLog("[YUDI-SLPI-FRPC] next2 err rv=0x%x\n", rv);
@@ -351,7 +367,7 @@ static void slpiFrpcRx(void *, QcomGlinkChannel *, const uint8_t *rx, uint32_t l
         native_slpi_frpc[3] = (int32_t)gSlpiFrpc.flis.calls;
         if (prevLen > 0u) cleanToPoc(gSlpiFrpc.heap.va + FLIS_PREV_OFF, prevLen);
         if (qcom_flis_build_next2(&gSlpiFrpc.flis, gSlpiFrpc.heap.va, gSlpiFrpc.heap.pa,
-                                  103, QCOM_FASTRPC_PD_SENSORS, lctx, prevRes, prevLen, &gSlpiFrpc.msg) == 0) {
+                                  cid, pd, lctx, prevRes, prevLen, &gSlpiFrpc.msg) == 0) {
             cleanToPoc(gSlpiFrpc.heap.va + FLIS_META_OFF, QCOM_FASTRPC_PAGE_SIZE);
             gSlpiFrpc.txPending = 1u;
             slpiFrpcPumpTx();
@@ -365,12 +381,26 @@ static void slpiFrpcRx(void *, QcomGlinkChannel *, const uint8_t *rx, uint32_t l
         const uint32_t *out0 = reinterpret_cast<const uint32_t *>(gSlpiFrpc.dma.va + gSlpiFrpc.out0Off);
         w0 = out0[0]; w1 = out0[1];
     }
-    IOLog("[YUDI-SLPI-FRPC] st=%u rsp rv=0x%x w0=0x%x w1=0x%x\n", st, rv, w0, w1);
+    IOLog("[YUDI-SLPI-FRPC] st=%u pd=%u rsp rv=0x%x w0=0x%x w1=0x%x\n", st, pd, rv, w0, w1);
 
-    if (st == 1u) {
-        slpiFrpcQueueStage(4u);
+    if (st == 1u && rv == 0) {
+        gSlpiFrpc.stage = 2u; /* wait for SNS_CLIENT_SVC (400) before attaching sensors_pd */
+        gSlpiFrpc.waitTicks = 0;
+        native_slpi_frpc[0] = 2;
     } else if (st == 4u && rv == 0) {
         slpiFrpcQueueStage(6u);
+    } else if (st == 4u && rv != 0) {
+        if (gSlpiFrpc.pd == QCOM_FASTRPC_PD_SENSORS) {
+            gSlpiFrpc.pd = QCOM_FASTRPC_PD_USER;
+            slpiFrpcQueueStage(4u);
+        } else if (gSlpiFrpc.pd == QCOM_FASTRPC_PD_USER) {
+            gSlpiFrpc.pd = QCOM_FASTRPC_PD_ROOT;
+            IOLog("[YUDI-SLPI-FRPC] falling back to ROOT pd=0 listener\n");
+            slpiFrpcQueueStage(6u);
+        } else {
+            gSlpiFrpc.stage = 10u;
+            native_slpi_frpc[0] = -4;
+        }
     } else if (st == 6u && rv == 0) {
         slpiFrpcQueueStage(7u);
     } else if (st == 7u && rv == 0 && w1 == 0u) {
@@ -380,6 +410,7 @@ static void slpiFrpcRx(void *, QcomGlinkChannel *, const uint8_t *rx, uint32_t l
         qcom_flis_init(&gSlpiFrpc.flis, slpiFlisReadCb, slpiTftpFreeCb, slpiFlisStatCb,
                        slpiFlisListDirCb, slpiFlisLogCb, nullptr);
         qcom_flis_set_write_cb(&gSlpiFrpc.flis, slpiFlisWriteCb);
+        IOLog("[YUDI-SLPI-FRPC] listener REGISTERED on pd=%u -> entering next2!\n", pd);
         slpiFrpcQueueStage(9u);
     } else {
         gSlpiFrpc.stage = 10u;
