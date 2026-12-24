@@ -171,9 +171,17 @@ bool sendDsiOne(volatile uint32_t *dsi, size_t pktLen) {
 }
 
 bool sendDsiBroadcastCmd(uint8_t dtype, const uint8_t *payload, size_t dlen) {
-    uint8_t *buf = reinterpret_cast<uint8_t *>(const_cast<uint32_t *>(gPanel.dmaBuf.va));
-    const size_t pktLen = yudi_dsi_encode_cmd_dma(buf, kCmdDmaSize, dtype, payload, dlen);
-    if (!pktLen) return false;
+    // Encode into aligned normal RAM first, then write 32-bit aligned words into Device-nGnRnE
+    // kIOMapInhibitCache DMA memory (ARM64 memcpy unaligned STP traps with alignment fault!).
+    alignas(16) uint8_t tmp[520];
+    const size_t pktLen = yudi_dsi_encode_cmd_dma(tmp, sizeof(tmp), dtype, payload, dlen);
+    if (!pktLen || pktLen > kCmdDmaSize || (pktLen & 3u) != 0u) return false;
+    volatile uint32_t *dst32 = gPanel.dmaBuf.va;
+    const uint32_t *src32 = reinterpret_cast<const uint32_t *>(tmp);
+    const size_t nwords = pktLen >> 2;
+    for (size_t i = 0; i < nwords; ++i) {
+        dst32[i] = src32[i];
+    }
     __asm__ volatile("dsb sy" ::: "memory");
 
     // Send independently to DSI0 and DSI1 (avoids master/slave broadcast sync deadlock)
