@@ -338,6 +338,38 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
             '''
         )
 
+    def test_panel_esd_aligned_dma_and_pps_order(self) -> None:
+        esd_src = (REPO / "package/YudiPanelEsd.cpp").read_text(encoding="utf-8")
+        # Must use reserved splash FB tail (never freed UEFI DXE bootDmaOff0) + 32-bit aligned MMIO stores
+        self.assertIn("wr32(dsi, kDsiDmaOffset, static_cast<uint32_t>(kCmdDmaPhys));", esd_src)
+        self.assertIn("dst32[i] = src32[i];", esd_src)
+        self.assertIn("alignas(16) uint8_t tmp[520];", esd_src)
+        # Must send DSC PPS (0x0a) BEFORE 0x11 Sleep Out & 0x29 Display On
+        pps_pos = esd_src.index("sendDsiBroadcastCmd(0x0au, kYudiM80DscPps")
+        sleep_out_pos = esd_src.index("sendDsiBroadcastCmd(0x05u, sleepOut, 1u)")
+        disp_on_pos = esd_src.index("sendDsiBroadcastCmd(0x05u, dispOn, 1u)")
+        self.assertLess(pps_pos, sleep_out_pos)
+        self.assertLess(sleep_out_pos, disp_on_pos)
+        run_host_c(
+            r'''
+            #include <assert.h>
+            #include <stdint.h>
+            #include "YudiDsiPacket.h"
+            #include "YudiPanelM80Pps.h"
+            int main(void) {
+                uint8_t buf[520];
+                uint8_t s1[1] = {0x11};
+                size_t l1 = yudi_dsi_encode_cmd_dma(buf, sizeof(buf), 0x05, s1, 1);
+                assert(l1 == 4 && buf[0] == 0x11 && buf[2] == 0x05 && buf[3] == 0x80);
+                size_t lp = yudi_dsi_encode_cmd_dma(buf, sizeof(buf), 0x0a, kYudiM80DscPps, sizeof(kYudiM80DscPps));
+                assert(lp == 132 && (lp & 3u) == 0u && buf[0] == 128 && buf[1] == 0 && buf[2] == 0x0a && buf[3] == 0xc0);
+                assert(buf[4] == kYudiM80DscPps[0] && buf[131] == kYudiM80DscPps[127]);
+                return 0;
+            }
+            ''',
+            include_dirs=[REPO / "package"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
