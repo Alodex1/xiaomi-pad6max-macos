@@ -293,11 +293,11 @@ jobs:
             python3 - <<'PY'
           import json, subprocess
           from pathlib import Path
-          root = Path("UniXNU")
+          root = Path("UniXNU").resolve()
           mesa = root / ".cache/mesa-work"
           pins = json.loads((root / "scripts/data/adreno-compiler-inputs.json").read_text())
           for p in pins["patches"]:
-              subprocess.check_call(["git", "-C", str(mesa), "apply", str(root / p)])
+              subprocess.check_call(["git", "-C", str(mesa), "apply", str((root / p).resolve())])
           print(f"Applied {len(pins['patches'])} Mesa patches cleanly to {mesa}")
           PY
           fi
