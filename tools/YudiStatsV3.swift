@@ -100,6 +100,7 @@ final class SystemStatsModel: ObservableObject {
     private var lastRotateTime: CFAbsoluteTime = 0
     private var smoothedBrightness: Double = -1
     private var lastAutoBrightness: Double = -1
+    private var lastAutoBrightWriteTime: CFAbsoluteTime = 0
     private var autoBrightPauseUntil: CFAbsoluteTime = 0
 
     private var caffeinateProc: Process?
@@ -188,22 +189,22 @@ final class SystemStatsModel: ObservableObject {
     private func writeDisplayBrightness(_ value: Double) {
         Self.loadDisplayServices()
         guard let fn = Self.dsSetFn else { return }
-        let clamped = max(0.08, min(1.0, value))
+        // Never allow ALS to dim below 0.25 (KTZ8866 ~650 DBV, comfortably visible in a pitch-dark room)
+        let clamped = max(0.25, min(1.0, value))
         _ = fn(CGMainDisplayID(), Float(clamped))
     }
 
-    // Weber-Fechner perceptual curve in log10(lux + 1) space, paired with AppleARMBacklight's
-    // 17-entry KTZ8866 exponential-inversion marketing table for smooth linear visual steps.
+    // Weber-Fechner perceptual curve in log10(lux + 1) space, calibrated to yudi's behind-glass
+    // ams TCS3701 readings (1-5 lux dim indoor, 20-80 lux normal indoor, 200+ lux bright window).
     private static func targetBrightness(forLux lux: Double) -> Double {
         let anchors: [(Double, Double)] = [
-            (0.0,    0.12),   // pitch dark room (readable, not blinding)
-            (2.0,    0.24),   // dim bedroom / night lamp
-            (10.0,   0.37),   // dim indoor
-            (40.0,   0.50),   // normal indoor
-            (150.0,  0.64),   // bright office / desk lamp
-            (500.0,  0.78),   // near window
-            (1500.0, 0.90),   // bright daylight shade
-            (4000.0, 1.00)    // outdoor / direct sun
+            (0.0,    0.28),   // pitch dark room / sensor covered (always comfortably readable, never black)
+            (2.0,    0.42),   // dim bedroom / low indoor ambient
+            (10.0,   0.55),   // normal indoor
+            (40.0,   0.68),   // well-lit room
+            (150.0,  0.80),   // bright office / desk lamp
+            (500.0,  0.90),   // near window
+            (2000.0, 1.00)    // bright daylight / outdoor
         ]
         if lux <= anchors[0].0 { return anchors[0].1 }
         let l = log10(lux + 1.0)
@@ -262,27 +263,28 @@ final class SystemStatsModel: ObservableObject {
                 }
             }
         }
-        // 2. Hardware Auto-Brightness (ams TCS3701 via SLPI, log-lux EMA + rate-limited smooth glide + 3m manual pause)
+        // 2. Hardware Auto-Brightness (ams TCS3701 via SLPI, behind-glass log-lux + deadband + safe floor >= 0.25)
         if autoBrightness && slpiStage >= 12 && alsSamples > 0 {
             let now = CFAbsoluteTimeGetCurrent()
-            if let curB = readDisplayBrightness() {
-                if lastAutoBrightness >= 0 && abs(curB - lastAutoBrightness) > 0.055 {
+            if let curB = readDisplayBrightness(), curB > 0.02 {
+                if lastAutoBrightness >= 0 && abs(curB - lastAutoBrightness) > 0.07 {
                     autoBrightPauseUntil = now + 180.0
                     smoothedBrightness = curB
                     lastAutoBrightness = curB
-                } else if now >= autoBrightPauseUntil {
+                } else if now >= autoBrightPauseUntil && (now - lastAutoBrightWriteTime) >= 1.2 {
                     let raw = Self.targetBrightness(forLux: Double(alsMlux) / 1000.0)
                     if smoothedBrightness < 0 {
                         smoothedBrightness = curB
                     }
                     let diff = raw - smoothedBrightness
-                    // Asymmetric smoothing + rate cap (<= 0.035 per tick brightening, <= 0.020 dimming) for silky transitions
-                    let alpha = diff > 0 ? 0.28 : 0.14
-                    let step = max(-0.020, min(0.035, diff * alpha))
-                    smoothedBrightness = max(0.08, min(1.0, smoothedBrightness + step))
-                    if abs(smoothedBrightness - curB) >= 0.015 {
+                    // Asymmetric smoothing + rate cap (<= 0.04 brightening, <= 0.025 dimming) + 0.035 deadband to prevent I2C churn
+                    let alpha = diff > 0 ? 0.30 : 0.16
+                    let step = max(-0.025, min(0.040, diff * alpha))
+                    smoothedBrightness = max(0.25, min(1.0, smoothedBrightness + step))
+                    if abs(smoothedBrightness - curB) >= 0.035 {
                         writeDisplayBrightness(smoothedBrightness)
                         lastAutoBrightness = smoothedBrightness
+                        lastAutoBrightWriteTime = now
                     }
                 }
             }

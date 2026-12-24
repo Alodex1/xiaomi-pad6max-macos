@@ -119,6 +119,10 @@ BL_REPLS = [
      '        }\n'
      '        return low;\n'
      '    }'),
+    ('            const int32_t requested = (int32_t)brightness->unsigned32BitValue();\n'
+     '            goal = requested < 0 ? 0 : (uint32_t)requested > kMaxLevel ? kMaxLevel : (uint32_t)requested;',
+     '            const int32_t requested = (int32_t)brightness->unsigned32BitValue();\n'
+     '            goal = requested <= 0 ? 0 : (uint32_t)requested < kMinLevel ? kMinLevel : (uint32_t)requested > kMaxLevel ? kMaxLevel : (uint32_t)requested;'),
     ('extern "C" {extern volatile int32_t native_backlight_stats[16];}',
      'extern "C" {extern volatile int32_t native_backlight_stats[16];}\n'
      'extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));\n'

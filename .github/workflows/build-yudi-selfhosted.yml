@@ -664,8 +664,8 @@ jobs:
             <key>CFBundleIdentifier</key><string>com.yudi.YudiStats</string>
             <key>CFBundleName</key><string>YudiStats</string>
             <key>CFBundleExecutable</key><string>YudiStats</string>
-            <key>CFBundleVersion</key><string>3.5</string>
-            <key>CFBundleShortVersionString</key><string>3.5</string>
+            <key>CFBundleVersion</key><string>3.6</string>
+            <key>CFBundleShortVersionString</key><string>3.6</string>
             <key>LSUIElement</key><true/>
           </dict>
           </plist>
