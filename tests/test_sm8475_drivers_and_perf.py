@@ -424,7 +424,10 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         bld = (REPO / "scripts/build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
         self.assertIn("YudiDpuVblank.cpp", bld)
         self.assertIn("YudiDpuVblank.o", bld)
-        self.assertIn("__attribute__((weak)) void sheng_gpu_note_display_wait", bld)
+        self.assertIn("extern \"C\" void sheng_gpu_note_display_wait(void) {}", bld)
+        wifi = (REPO / "package/YudiWifiPlatform.cpp").read_text(encoding="utf-8")
+        self.assertIn("pmap_valid_page((ppnum_t)(pa >> PAGE_SHIFT))", wifi)
+        self.assertNotIn("pa >> 12", wifi)
 
 
 if __name__ == "__main__":

@@ -612,7 +612,7 @@ bool setupIsolation() {
     for (size_t off = 0; off < kArenaBytes; off += 4096) {
         IOByteCount span = 0;
         const uint64_t pa = gWifi.arena->getPhysicalSegment(off, &span, kIOMemoryMapperNone);
-        if (!pa || (pa & 4095u) || span < 4096u || pa >= (1ULL << 36) || !pmap_valid_page((ppnum_t)(pa >> 12))) {
+        if (!pa || (pa & 4095u) || span < 4096u || pa >= (1ULL << 36) || !pmap_valid_page((ppnum_t)(pa >> PAGE_SHIFT))) {
             IODeleteData(ranges, ArmSmmu4KRange, kCap);
             return fail(51, "DMA page outside 36-bit range");
         }
@@ -623,8 +623,10 @@ bool setupIsolation() {
 
     cleanCache(gWifi.arenaVa, kArenaBytes);
     for (size_t i = 1; i < count; ++i) {
-        for (uint64_t off = 0; off < ranges[i].bytes; off += 4096u)
-            pmap_set_cache_attributes((ppnum_t)((ranges[i].physical + off) >> 12), VM_WIMG_WCOMB);
+        const uint64_t startPg = ranges[i].physical >> PAGE_SHIFT;
+        const uint64_t endPg = (ranges[i].physical + ranges[i].bytes - 1u) >> PAGE_SHIFT;
+        for (uint64_t pg = startPg; pg <= endPg; ++pg)
+            pmap_set_cache_attributes((ppnum_t)pg, VM_WIMG_WCOMB);
     }
     __asm__ volatile("dsb sy" ::: "memory");
     // MHI rings and the BHI image are coherent DMA. The descriptor mapping stays

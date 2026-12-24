@@ -570,7 +570,7 @@ extern "C" bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **
 extern "C" bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *comp_desc, bool cur_active) { return !cur_active && !comp_desc; }
 extern "C" void sheng_display_standby_notify(bool) {}
 extern "C" bool sheng_display_standby_wait_awake(void) { return true; }
-extern "C" __attribute__((weak)) void sheng_gpu_note_display_wait(void) {}
+extern "C" void sheng_gpu_note_display_wait(void) {}
 ''')
 compile_cpp(support, OUT / 'LegacyDisplaySupport27.o')
 
