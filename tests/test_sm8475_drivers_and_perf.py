@@ -464,7 +464,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("sta->max_rx_aggregation_subframes = 64;", ath)
         self.assertIn("g_vif->bss_conf.qos = true;", ath)
         self.assertIn("BSS_CHANGED_QOS", ath)
-        self.assertIn("st->phy_mode = NW_PHY_11AC;", ath)
+        self.assertIn("st->tx_rate_100kbps = (g_width == NL80211_CHAN_WIDTH_80", ath)
 
         pong = (REPO / "drivers/YudiAth11k/PongAth11k.c").read_text(encoding="utf-8")
         self.assertIn("nw_wifi_buffer_pool_configure(12u * 1024u * 1024u);", pong)

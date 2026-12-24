@@ -227,27 +227,21 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
     assert qos_chg_old in sta, 'nw_sta.c missing BSS_CHANGED_ERP_SLOT anchor'
     sta = sta.replace(qos_chg_old, qos_chg_new, 1)
 
-    # Populate negotiated PHY mode, bandwidth code, NSS, and nominal rate in nw_wifi_status_get()
-    # so macOS CWWiFiClient / System Settings / YudiStats display real 802.11ac/n link state.
+    # Populate negotiated bitrate in nw_wifi_status_get() (compatible with both pinned 61c3fac
+    # and newer nw_abi.h) so macOS CWWiFiClient / YudiStats display real 802.11ac/n link rate.
     status_old = '  if (C.state >= NW_STA_AUTH) { memcpy(st->bssid, C.ap.bssid, 6); st->ssid_len = C.ssid_len; memcpy(st->ssid, C.ssid, 32); st->freq_mhz = C.ap.freq; st->signal_dbm = C.ap.signal; }'
     status_new = (
         '  if (C.state >= NW_STA_AUTH) {\n'
         '    memcpy(st->bssid, C.ap.bssid, 6); st->ssid_len = C.ssid_len; memcpy(st->ssid, C.ssid, 32);\n'
         '    st->freq_mhz = C.ap.freq; st->signal_dbm = C.ap.signal;\n'
         '    if (C.state == NW_STA_UP && C.sta) {\n'
-        '      u8 nss = C.sta->deflink.rx_nss ? C.sta->deflink.rx_nss : 1;\n'
-        '      st->nss = nss;\n'
-        '      st->bw_code = (g_width == NL80211_CHAN_WIDTH_160 || g_width == NL80211_CHAN_WIDTH_80P80) ? NW_BW_160\n'
-        '                  : (g_width == NL80211_CHAN_WIDTH_80) ? NW_BW_80\n'
-        '                  : (g_width == NL80211_CHAN_WIDTH_40) ? NW_BW_40 : NW_BW_20;\n'
+        '      u32 nss = C.sta->deflink.rx_nss ? (u32)C.sta->deflink.rx_nss : 1u;\n'
         '      if (C.sta->deflink.vht_cap.vht_supported) {\n'
-        '        st->phy_mode = NW_PHY_11AC; st->mcs = 9;\n'
-        '        st->tx_rate_100kbps = (st->bw_code == NW_BW_80 ? 4333u : st->bw_code == NW_BW_40 ? 2000u : 867u) * nss;\n'
+        '        st->tx_rate_100kbps = (g_width == NL80211_CHAN_WIDTH_80 || g_width == NL80211_CHAN_WIDTH_160 ? 4333u\n'
+        '                             : g_width == NL80211_CHAN_WIDTH_40 ? 2000u : 867u) * nss;\n'
         '      } else if (C.sta->deflink.ht_cap.ht_supported) {\n'
-        '        st->phy_mode = NW_PHY_11N; st->mcs = 7;\n'
-        '        st->tx_rate_100kbps = (st->bw_code == NW_BW_40 ? 1500u : 722u) * nss;\n'
+        '        st->tx_rate_100kbps = (g_width == NL80211_CHAN_WIDTH_40 ? 1500u : 722u) * nss;\n'
         '      } else {\n'
-        '        st->phy_mode = C.ap.freq >= 4900 ? NW_PHY_11A : NW_PHY_11G;\n'
         '        st->tx_rate_100kbps = 540u;\n'
         '      }\n'
         '    }\n'
@@ -498,6 +492,10 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
     with ThreadPoolExecutor(a.jobs) as pool:
         failed = [r for r in pool.map(compile_one, jobs) if r]
     if failed:
+        for name in failed:
+            logf = out / f'{Path(name).stem}.log'
+            if logf.is_file():
+                sys.stderr.write(f'=== {name} compile log ===\n{logf.read_text()}\n')
         raise SystemExit('ath11k compile failures: ' + ', '.join(failed))
 
     linked = out / 'ath11k-combined.o'
