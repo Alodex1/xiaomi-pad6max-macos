@@ -5,7 +5,7 @@ import Darwin
 import IOKit
 import IOKit.ps
 
-// MARK: - Live Telemetry Model (v3.3: ultra-low idle CPU + live CoreWLAN & IORegistry GPU)
+// MARK: - Live Telemetry Model (v3.4: SLPI TCS3701 ALS Auto-Brightness + BMI3x0 Auto-Rotation + ultra-low idle CPU)
 
 final class SystemStatsModel: ObservableObject {
     var cpuPercent: Double = 0
@@ -52,7 +52,17 @@ final class SystemStatsModel: ObservableObject {
     var gpuModel: String = "Adreno 730 · NativeMetal"
     var displayInfo: String = "2880×1800 · 120 Hz"
 
+    // SLPI physical sensors (ams TCS3701 ALS + BMI3x0 3-axis Accelerometer via ArmDTPlatform IORegistry)
+    var slpiStage: Int = 0
+    var alsMlux: Int = 0
+    var alsSamples: Int = 0
+    var accelOrientation: Int = -1
+    var accelSamples: Int = 0
+    var alsDisplayText: String = "待机"
+    var accelDisplayText: String = "待机"
+
     var autoRotate: Bool = false
+    var autoBrightness: Bool = false
     var displayAngle: Int = 0
     var keepAwake: Bool = false
     var mouseNaturalScroll: Bool = true
@@ -84,11 +94,20 @@ final class SystemStatsModel: ObservableObject {
     private var lastBattTime: CFAbsoluteTime = 0
     private var lastMenuBarTitle: String = ""
 
+    // Auto-rotation debounce + auto-brightness smoothing state
+    private var pendingOri: Int = -1
+    private var pendingOriTicks: Int = 0
+    private var smoothedBrightness: Double = -1
+    private var lastAutoBrightness: Double = -1
+    private var autoBrightPauseUntil: CFAbsoluteTime = 0
+
     private var caffeinateProc: Process?
     private var timer: Timer?
+    private var sensorTimer: Timer?
     var onStatusBarUpdate: ((String) -> Void)?
 
     private let rotateFlagPath = (NSHomeDirectory() as NSString).appendingPathComponent(".yudi_auto_rotate")
+    private let brightFlagPath = (NSHomeDirectory() as NSString).appendingPathComponent(".yudi_auto_brightness")
 
     init() {
         var uts = utsname()
@@ -111,17 +130,148 @@ final class SystemStatsModel: ObservableObject {
         self.memTotalGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
         self.gpuModel = Self.detectGpuModel()
         self.autoRotate = FileManager.default.fileExists(atPath: rotateFlagPath)
+        self.autoBrightness = FileManager.default.fileExists(atPath: brightFlagPath)
         let scrollDef = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["com.apple.swipescrolldirection"] as? Bool ?? true
         self.mouseNaturalScroll = scrollDef
         self.trackpadNaturalScroll = scrollDef
 
         refresh(forceFull: true)
         rescheduleTimer()
+        rescheduleSensorTimer()
     }
 
     deinit {
         timer?.invalidate()
+        sensorTimer?.invalidate()
         caffeinateProc?.terminate()
+    }
+
+    private func rescheduleSensorTimer() {
+        sensorTimer?.invalidate()
+        sensorTimer = nil
+        guard autoRotate || autoBrightness else { return }
+        let t = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
+            self?.sensorTick()
+        }
+        t.tolerance = 0.15
+        RunLoop.main.add(t, forMode: .common)
+        sensorTimer = t
+    }
+
+    private static var dsLoaded = false
+    private typealias DSGetBrightnessFn = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
+    private typealias DSSetBrightnessFn = @convention(c) (UInt32, Float) -> Int32
+    private static var dsGetFn: DSGetBrightnessFn?
+    private static var dsSetFn: DSSetBrightnessFn?
+
+    private static func loadDisplayServices() {
+        guard !dsLoaded else { return }
+        dsLoaded = true
+        if let h = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY) {
+            if let p = dlsym(h, "DisplayServicesGetBrightness") {
+                dsGetFn = unsafeBitCast(p, to: DSGetBrightnessFn.self)
+            }
+            if let p = dlsym(h, "DisplayServicesSetBrightness") {
+                dsSetFn = unsafeBitCast(p, to: DSSetBrightnessFn.self)
+            }
+        }
+    }
+
+    private func readDisplayBrightness() -> Double? {
+        Self.loadDisplayServices()
+        guard let fn = Self.dsGetFn else { return nil }
+        var v: Float = 0
+        return fn(CGMainDisplayID(), &v) == 0 ? Double(v) : nil
+    }
+
+    private func writeDisplayBrightness(_ value: Double) {
+        Self.loadDisplayServices()
+        guard let fn = Self.dsSetFn else { return }
+        let clamped = max(0.18, min(1.0, value))
+        _ = fn(CGMainDisplayID(), Float(clamped))
+    }
+
+    private static func targetBrightness(forLux lux: Double) -> Double {
+        let anchors: [(Double, Double)] = [
+            (0.0, 0.22), (5.0, 0.30), (20.0, 0.42),
+            (80.0, 0.56), (250.0, 0.72), (1000.0, 0.88), (5000.0, 1.00)
+        ]
+        if lux <= anchors[0].0 { return anchors[0].1 }
+        for i in 1..<anchors.count {
+            let (x0, y0) = anchors[i - 1]
+            let (x1, y1) = anchors[i]
+            if lux <= x1 {
+                return y0 + (y1 - y0) * (lux - x0) / (x1 - x0)
+            }
+        }
+        return 1.0
+    }
+
+    private func sampleSlpiSensors() {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("ArmDTPlatform"))
+        guard svc != 0 else { return }
+        defer { IOObjectRelease(svc) }
+        func readInt(_ key: String) -> Int? {
+            IORegistryEntryCreateCFProperty(svc, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int
+        }
+        if let st = readInt("YudiSlpiStage") { slpiStage = st }
+        if let mlux = readInt("YudiAlsMlux") { alsMlux = max(0, mlux) }
+        if let n = readInt("YudiAlsSamples") { alsSamples = n }
+        if let deg = readInt("YudiOrientationDeg") { accelOrientation = deg }
+        if let n = readInt("YudiAccelSamples") { accelSamples = n }
+
+        if slpiStage >= 12 && alsSamples > 0 {
+            alsDisplayText = String(format: "%.1f lux · TCS3701", Double(alsMlux) / 1000.0)
+        } else {
+            alsDisplayText = slpiStage > 0 ? "启动中 (\(slpiStage))" : "未启用"
+        }
+        if slpiStage >= 12 && accelSamples > 0 {
+            accelDisplayText = accelOrientation >= 0 ? "\(accelOrientation)° · BMI3x0" : "平放 · BMI3x0"
+        } else {
+            accelDisplayText = slpiStage > 0 ? "启动中 (\(slpiStage))" : "未启用"
+        }
+    }
+
+    private func sensorTick() {
+        sampleSlpiSensors()
+        // 1. Hardware Auto-Rotation (BMI3x0 via SLPI, 2-tick ~1.2s debounce, ignores flat -1)
+        if autoRotate && slpiStage >= 12 && accelSamples > 0 {
+            let deg = accelOrientation
+            if deg == 0 || deg == 90 || deg == 180 || deg == 270 {
+                if deg == pendingOri {
+                    pendingOriTicks += 1
+                } else {
+                    pendingOri = deg
+                    pendingOriTicks = 1
+                }
+                if pendingOriTicks >= 2 && deg != displayAngle {
+                    applyDisplayAngle(deg)
+                }
+            }
+        }
+        // 2. Hardware Auto-Brightness (ams TCS3701 via SLPI, EMA smoothed + 3m manual override pause)
+        if autoBrightness && slpiStage >= 12 && alsSamples > 0 {
+            let now = CFAbsoluteTimeGetCurrent()
+            if let curB = readDisplayBrightness() {
+                if lastAutoBrightness >= 0 && abs(curB - lastAutoBrightness) > 0.045 {
+                    autoBrightPauseUntil = now + 180.0
+                    smoothedBrightness = curB
+                    lastAutoBrightness = curB
+                } else if now >= autoBrightPauseUntil {
+                    let raw = Self.targetBrightness(forLux: Double(alsMlux) / 1000.0)
+                    if smoothedBrightness < 0 {
+                        smoothedBrightness = raw
+                    } else {
+                        let alpha = raw > smoothedBrightness ? 0.30 : 0.15
+                        smoothedBrightness = smoothedBrightness * (1.0 - alpha) + raw * alpha
+                    }
+                    if abs(smoothedBrightness - curB) >= 0.035 {
+                        writeDisplayBrightness(smoothedBrightness)
+                        lastAutoBrightness = smoothedBrightness
+                    }
+                }
+            }
+        }
     }
 
     private func rescheduleTimer() {
@@ -165,7 +315,7 @@ final class SystemStatsModel: ObservableObject {
         return 0
     }
 
-    func setDisplayAngle(_ angle: Int) {
+    private func applyDisplayAngle(_ angle: Int) {
         loadMonitorPanel()
         guard let mgrCls = NSClassFromString("MPDisplayMgr") as? NSObject.Type else { return }
         let mgr = mgrCls.init()
@@ -181,22 +331,56 @@ final class SystemStatsModel: ObservableObject {
                 let imp = unsafeBitCast(method_getImplementation(method), to: SetOriIMP.self)
                 imp(d, setOriSel, Int32(angle))
                 self.displayAngle = angle
-                self.autoRotate = (angle != 0)
-                if angle != 0 {
-                    FileManager.default.createFile(atPath: rotateFlagPath, contents: Data("\(angle)\n".utf8))
-                } else {
-                    try? FileManager.default.removeItem(atPath: rotateFlagPath)
-                }
                 notifyUI()
                 break
             }
         }
     }
 
+    func setDisplayAngle(_ angle: Int) {
+        // Manual lock from context menu disables automatic sensor rotation
+        autoRotate = false
+        try? FileManager.default.removeItem(atPath: rotateFlagPath)
+        rescheduleSensorTimer()
+        applyDisplayAngle(angle)
+    }
+
     func toggleAutoRotate() {
-        let cur = readDisplayAngle()
-        let next = (cur == 0 || cur == 180) ? 90 : 0
-        setDisplayAngle(next)
+        sampleSlpiSensors()
+        if slpiStage >= 12 && accelSamples > 0 {
+            autoRotate.toggle()
+            if autoRotate {
+                FileManager.default.createFile(atPath: rotateFlagPath, contents: Data("auto\n".utf8))
+                pendingOri = -1
+                pendingOriTicks = 0
+                if accelOrientation == 0 || accelOrientation == 90 || accelOrientation == 180 || accelOrientation == 270 {
+                    if accelOrientation != displayAngle { applyDisplayAngle(accelOrientation) }
+                }
+            } else {
+                try? FileManager.default.removeItem(atPath: rotateFlagPath)
+            }
+            rescheduleSensorTimer()
+            notifyUI()
+        } else {
+            let cur = readDisplayAngle()
+            let next = (cur == 0 || cur == 180) ? 90 : 0
+            applyDisplayAngle(next)
+        }
+    }
+
+    func toggleAutoBrightness() {
+        autoBrightness.toggle()
+        if autoBrightness {
+            FileManager.default.createFile(atPath: brightFlagPath, contents: Data("1\n".utf8))
+            smoothedBrightness = -1
+            lastAutoBrightness = -1
+            autoBrightPauseUntil = 0
+            sensorTick()
+        } else {
+            try? FileManager.default.removeItem(atPath: brightFlagPath)
+        }
+        rescheduleSensorTimer()
+        notifyUI()
     }
 
     func toggleKeepAwake() {
@@ -257,12 +441,12 @@ final class SystemStatsModel: ObservableObject {
             sampleUptime()
             sampleWifiInfo()
             sampleDisplayInfo()
+            sampleSlpiSensors()
             if forceFull || (now - lastBattTime) >= 6.0 {
                 sampleBattery()
                 lastBattTime = now
             }
             displayAngle = readDisplayAngle()
-            autoRotate = (displayAngle != 0)
         }
 
         let downStr = netDownKB >= 1024 ? String(format: "%.1fM", netDownKB / 1024.0) : String(format: "%.0fK", netDownKB)
@@ -560,7 +744,7 @@ struct DashboardView: View {
                     HStack(spacing: 6) {
                         Text("Xiaomi Pad 6 Max 14")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("v3.3")
+                        Text("v3.4")
                             .font(.system(size: 10, weight: .medium))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Color.primary.opacity(0.08))
@@ -700,6 +884,10 @@ struct DashboardView: View {
                         .foregroundColor(.blue)
                     statRow("GPU", model.gpuModel)
                     statRow("屏幕", "\(model.displayInfo) (\(model.displayAngle)°)")
+                    if model.slpiStage >= 12 {
+                        statRow("环境光", model.alsDisplayText)
+                        statRow("重力", model.accelDisplayText)
+                    }
                     statRow("存储", String(format: "%.1f / %.0f GB (%d%%)", model.diskUsedGB, model.diskTotalGB, model.diskPercent))
                     statRow("运行", model.uptimeText)
                     statRow("系统", "XNU \(model.kernelRelease) · 26C5035r")
@@ -719,18 +907,24 @@ struct DashboardView: View {
             }
             .buttonStyle(.plain)
 
-            // Row 5: 4 Control Center style circular toggles (no reboot buttons)
-            HStack(spacing: 14) {
-                quickToggle(icon: "rectangle.portrait.rotate", title: model.displayAngle == 0 ? "屏幕旋转" : "竖屏 \(model.displayAngle)°", active: model.autoRotate, action: model.toggleAutoRotate)
+            // Row 5: Control Center style circular toggles (no reboot buttons)
+            HStack(spacing: 8) {
+                quickToggle(icon: "rectangle.portrait.rotate",
+                            title: model.autoRotate ? "自动旋转" : (model.displayAngle == 0 ? "自动旋转" : "锁定 \(model.displayAngle)°"),
+                            active: model.autoRotate,
+                            action: model.toggleAutoRotate)
                     .contextMenu {
-                        Button("横屏 0°") { model.setDisplayAngle(0) }
-                        Button("竖屏 90°") { model.setDisplayAngle(90) }
-                        Button("倒置 180°") { model.setDisplayAngle(180) }
-                        Button("竖屏 270°") { model.setDisplayAngle(270) }
+                        Button(model.autoRotate ? "关闭自动旋转" : "开启自动旋转") { model.toggleAutoRotate() }
+                        Divider()
+                        Button("锁定横屏 0°") { model.setDisplayAngle(0) }
+                        Button("锁定竖屏 90°") { model.setDisplayAngle(90) }
+                        Button("锁定倒置 180°") { model.setDisplayAngle(180) }
+                        Button("锁定竖屏 270°") { model.setDisplayAngle(270) }
                     }
+                quickToggle(icon: "sun.max.fill", title: "自动亮度", active: model.autoBrightness, action: model.toggleAutoBrightness)
                 quickToggle(icon: "cup.and.saucer.fill", title: "保持唤醒", active: model.keepAwake, action: model.toggleKeepAwake)
                 quickToggle(icon: "computermouse", title: "鼠标反向", active: !model.mouseNaturalScroll, action: model.toggleMouseScroll)
-                quickToggle(icon: "hand.point.up.left", title: "触控板反向", active: !model.trackpadNaturalScroll, action: model.toggleTrackpadScroll)
+                quickToggle(icon: "hand.point.up.left", title: "触控板", active: !model.trackpadNaturalScroll, action: model.toggleTrackpadScroll)
             }
             .padding(.vertical, 4)
         }

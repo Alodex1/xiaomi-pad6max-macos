@@ -280,6 +280,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("YudiAlsMlux", slpi_h)
         self.assertIn("YudiOrientationDeg", slpi_h)
         self.assertIn("slpiPublishRegistry()", slpi_h)
+        self.assertIn("slpiFlushQrtrTx()", slpi_h)
         run_host_c(
             r'''
             #include <assert.h>
@@ -311,8 +312,8 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                 const int32_t aay = ay < 0 ? -ay : ay;
                 const int32_t aaz = az < 0 ? -az : az;
                 if (aaz > 7500 && aax < 4500 && aay < 4500) return -1;
-                if (aax >= aay && aax > 4000) return ax > 0 ? 90 : 270;
-                if (aay > aax && aay > 4000) return ay > 0 ? 0 : 180;
+                if (aax >= aay && aax > 4000) return ax > 0 ? 0 : 180;
+                if (aay > aax && aay > 4000) return ay > 0 ? 270 : 90;
                 return -1;
             }
             int main(void) {
@@ -325,12 +326,12 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                 /* 0.0f = 0x0, NaN = 0x7fc00000 */
                 assert(slpiF32BitsToMilli(0u) == 0);
                 assert(slpiF32BitsToMilli(0x7fc00000u) == 0);
-                /* Orientations */
+                /* Xiaomi Pad 6 Max 14 (yudi) landscape-native orientations */
                 assert(slpiAccelToOrientation(0, 0, 9810) == -1);
-                assert(slpiAccelToOrientation(0, 9810, 0) == 0);
-                assert(slpiAccelToOrientation(9810, 0, 0) == 90);
-                assert(slpiAccelToOrientation(0, -9810, 0) == 180);
-                assert(slpiAccelToOrientation(-9810, 0, 0) == 270);
+                assert(slpiAccelToOrientation(9136, 28, 4285) == 0);
+                assert(slpiAccelToOrientation(-9810, 0, 0) == 180);
+                assert(slpiAccelToOrientation(0, -9810, 0) == 90);
+                assert(slpiAccelToOrientation(0, 9810, 0) == 270);
                 return 0;
             }
             '''

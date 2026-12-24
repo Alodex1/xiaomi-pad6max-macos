@@ -65,6 +65,9 @@ static uint64_t gSlpiAutoBaseNs = 0;
 static uint64_t gSlpiAutoLastProbeNs = 0;
 static uint64_t gSlpiLastPubNs = 0;
 static int32_t gSlpiPubCache[8] = {-999, -1, -1, 0, 0, 0, -999, -1};
+struct SlpiTxSlot { uint32_t len; uint8_t data[512]; };
+static SlpiTxSlot gSlpiTxQ[16];
+static uint32_t gSlpiTxHead = 0, gSlpiTxTail = 0, gSlpiTxCount = 0;
 
 static void slpiNote(const char *prefix, const char *txt) {
     size_t at = 0;
@@ -136,8 +139,9 @@ static inline int32_t slpiAccelToOrientation(int32_t ax, int32_t ay, int32_t az)
     const int32_t aay = ay < 0 ? -ay : ay;
     const int32_t aaz = az < 0 ? -az : az;
     if (aaz > 7500 && aax < 4500 && aay < 4500) return -1; /* lying flat */
-    if (aax >= aay && aax > 4000) return ax > 0 ? 90 : 270;
-    if (aay > aax && aay > 4000) return ay > 0 ? 0 : 180;
+    /* Xiaomi Pad 6 Max 14 (yudi) landscape-native frame (+X=down/0°, -X=180°, +Y=right/270°, -Y=left/90°). */
+    if (aax >= aay && aax > 4000) return ax > 0 ? 0 : 180;
+    if (aay > aax && aay > 4000) return ay > 0 ? 270 : 90;
     return -1;
 }
 
@@ -159,11 +163,34 @@ static void slpiServiceSmp2p() {
     if (changed & value & kFatal) slpiReadCrashReason();
 }
 
+static void slpiFlushQrtrTx() {
+    while (gSlpiTxCount > 0u && gSlpiIpcrtr && gSlpiIpcrtr->up) {
+        const SlpiTxSlot &slot = gSlpiTxQ[gSlpiTxHead];
+        const int rc = qcom_glink_send(&gSlpiGlink, gSlpiIpcrtr, slot.data, slot.len);
+        if (rc != QcomGlinkOk) break;
+        native_slpi_stats[9] = native_slpi_stats[9] + 1;
+        gSlpiTxHead = (gSlpiTxHead + 1u) & 15u;
+        --gSlpiTxCount;
+    }
+}
+
 static int slpiQrtrSendRaw(void *, const uint8_t *pkt, uint32_t len) {
-    if (!gSlpiIpcrtr || !gSlpiIpcrtr->up) return -1;
-    const int rc = qcom_glink_send(&gSlpiGlink, gSlpiIpcrtr, pkt, len);
-    if (rc == QcomGlinkOk) native_slpi_stats[9] = native_slpi_stats[9] + 1;
-    return rc == QcomGlinkOk ? 0 : -1;
+    if (!gSlpiIpcrtr || !gSlpiIpcrtr->up || !pkt || !len || len > sizeof(gSlpiTxQ[0].data)) return -1;
+    slpiFlushQrtrTx();
+    if (gSlpiTxCount == 0u) {
+        const int rc = qcom_glink_send(&gSlpiGlink, gSlpiIpcrtr, pkt, len);
+        if (rc == QcomGlinkOk) {
+            native_slpi_stats[9] = native_slpi_stats[9] + 1;
+            return 0;
+        }
+    }
+    if (gSlpiTxCount >= 16u) return -1;
+    SlpiTxSlot &slot = gSlpiTxQ[gSlpiTxTail];
+    slot.len = len;
+    memcpy(slot.data, pkt, len);
+    gSlpiTxTail = (gSlpiTxTail + 1u) & 15u;
+    ++gSlpiTxCount;
+    return 0;
 }
 
 static int slpiSendPb(uint32_t local_port, const uint8_t *pb, size_t pb_len) {
@@ -227,11 +254,11 @@ static void slpiQrtrSnsRx(void *, QcomQrtr *, uint32_t port, uint32_t, uint32_t,
             gSlpiAccelSuid = ev.found_suid;
             gSlpiHasAccel = true;
             native_slpi_accel[6] = 1;
-            IOLog("[YUDI-SLPI] ACCEL SUID FOUND! lo=0x%llx hi=0x%llx -> enabling 10Hz on port 0x%x!\n",
+            IOLog("[YUDI-SLPI] ACCEL SUID FOUND! lo=0x%llx hi=0x%llx -> enabling 5Hz on port 0x%x!\n",
                   (unsigned long long)gSlpiAccelSuid.low, (unsigned long long)gSlpiAccelSuid.high, kSlpiPortAccel);
             uint8_t req[128];
             const size_t n = qsh_pb_encode_sensor_cfg_ex(req, sizeof(req), gSlpiAccelSuid,
-                                                         0x41200000u /* 10.0f Hz */,
+                                                         0x40a00000u /* 5.0f Hz */,
                                                          QSH_CLIENT_PROC_APSS, QSH_DELIVERY_WAKEUP);
             if (n && slpiSendPb(kSlpiPortAccel, req, n) == 0) gSlpiAccelEnabled = true;
         }
@@ -435,8 +462,24 @@ static void slpiIpcrtrState(void *, QcomGlinkChannel *, int up) {
 }
 
 static void slpiIpcrtrRx(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length) {
+    static uint32_t lastRes = 0;
+    static uint32_t confirmLog = 0;
     native_slpi_stats[8] = native_slpi_stats[8] + 1;
+    if (data && length >= QCOM_QRTR_HEADER) {
+        const uint32_t cfm = (uint32_t)data[16] | ((uint32_t)data[17] << 8) |
+                             ((uint32_t)data[18] << 16) | ((uint32_t)data[19] << 24);
+        if (cfm && ++confirmLog <= 6u) {
+            const uint32_t dport = (uint32_t)data[28] | ((uint32_t)data[29] << 8) |
+                                   ((uint32_t)data[30] << 16) | ((uint32_t)data[31] << 24);
+            IOLog("[YUDI-SLPI] qrtr RX confirm_rx=%u dst_port=0x%x\n", cfm, dport);
+        }
+    }
     (void)qcom_qrtr_receive(&gSlpiQrtr, data, length);
+    slpiFlushQrtrTx();
+    if (gSlpiQrtr.resumes_sent != lastRes) {
+        lastRes = gSlpiQrtr.resumes_sent;
+        if (lastRes <= 6u) IOLog("[YUDI-SLPI] qrtr RESUME_TX #%u (refused=%u q=%u)\n", lastRes, gSlpiQrtr.tx_refused, gSlpiTxCount);
+    }
     slpiScanQrtrServices();
 }
 
@@ -709,6 +752,7 @@ static void yudi_slpi_tick() {
     if (gSlpiBooted && native_slpi_stats[0] >= 7) {
         slpiServiceSmp2p();
         slpiServiceGlink();
+        slpiFlushQrtrTx();
         slpiFrpcTick();
         slpiPublishRegistry();
     }
