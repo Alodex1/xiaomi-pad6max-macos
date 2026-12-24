@@ -395,10 +395,11 @@ void panelEsdWorker(void *, wait_result_t) {
         }
         highStreak = 0;
 
-        // Secondary silent-blackout detector: on yudi, KTZ8866 BL_CFG1 (0x02)=0x53 has PWM_ENABLE=1,
-        // so if NT36532 silently drops PWM_OUT to 0% without asserting ESD_ERR GPIO 20/116, both
-        // KTZ8866 chips drop LED power to 0 W. Self-calibrate pwmArmed only after observing live
-        // PWM2DIG >= 16 while lit, then auto-recover if PWM2DIG stays 0 for 3 consecutive 1s polls.
+        // Secondary silent-blackout detector: on yudi, KTZ8866 BL_CFG1 (0x02)=0x53 has PWM_ENABLE=1.
+        // Live silicon testing proved KTZ8866 PWM2DIG can transiently read (0,0) during active web/video
+        // rendering while bl>0 is still lit, causing destructive 1.5s black-flash false recoveries.
+        // Under panel-esd=1, keep PWM2DIG sampling read-only and restrict doRecover() to genuine 3.0s
+        // hardware ESD_ERR GPIO 20/116 faults; aggressive silent PWM_OUT=0 recovery requires panel-esd=2.
         if (yudi_backlight_pwm_read && (++pwmPollDiv >= 2u)) {
             pwmPollDiv = 0;
             uint32_t pa = 0, pb = 0, ca = 0, cb = 0;
@@ -410,7 +411,7 @@ void panelEsdWorker(void *, wait_result_t) {
                     gPanel.pwmArmed = 1u;
                     pwmZeroStreak = 0;
                     pwmRetryCount = 0;
-                } else if (gPanel.pwmArmed && pwmEn && pa == 0u && pb == 0u) {
+                } else if (gPanel.enabled >= 2u && gPanel.pwmArmed && pwmEn && pa == 0u && pb == 0u) {
                     if (++pwmZeroStreak >= 3u && pwmRetryCount < 2u) {
                         const int rc = doRecover();
                         gPanel.pwmRecoveries++;
@@ -433,9 +434,9 @@ void panelEsdWorker(void *, wait_result_t) {
 
 extern "C" void yudi_panel_esd_start(void) {
     if (gPanel.started) return;
-    unsigned en = 0; // Read-only ESD monitor by default; set panel-esd=1 to enable recovery
+    unsigned en = 0; // Read-only ESD monitor by default; panel-esd=1 enables GPIO ESD recovery, panel-esd=2 adds PWM_OUT=0 recovery
     (void)PE_parse_boot_argn("panel-esd", &en, sizeof(en));
-    gPanel.enabled = en ? 1u : 0u;
+    gPanel.enabled = en;
     if (!gPanel.tlmm.open(kTlmmPhys, kTlmmSize) ||
         !gPanel.dsi0.open(kDsi0Phys, kDsiSize) ||
         !gPanel.dsi1.open(kDsi1Phys, kDsiSize)) {

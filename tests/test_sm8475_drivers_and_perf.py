@@ -350,10 +350,12 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         disp_on_pos = esd_src.index("sendDsiBroadcastCmd(0x05u, dispOn, 1u)")
         self.assertLess(pps_pos, sleep_out_pos)
         self.assertLess(sleep_out_pos, disp_on_pos)
-        # Silent NT36532 PWM_OUT=0 blackout watchdog must self-calibrate pwmArmed and respect sleep + retry cap
+        # Silent NT36532 PWM_OUT=0 blackout watchdog must self-calibrate pwmArmed, respect sleep + retry cap,
+        # and stay gated behind panel-esd>=2 so panel-esd=1 never false-triggers web-browsing black flashes.
         self.assertIn("yudi_backlight_pwm_read(&pa, &pb, &ca, &cb)", esd_src)
         self.assertIn("yudi_backlight_is_asleep", esd_src)
         self.assertIn("gPanel.pwmArmed = 1u;", esd_src)
+        self.assertIn("gPanel.enabled >= 2u", esd_src)
         self.assertIn("pwmRetryCount < 2u", esd_src)
         bl_src = (REPO / "scripts/yudi_patches/backlight.py").read_text(encoding="utf-8")
         self.assertIn("0x12u, 0x13u", bl_src)
