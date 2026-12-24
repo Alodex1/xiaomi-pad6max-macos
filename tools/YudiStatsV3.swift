@@ -187,21 +187,31 @@ final class SystemStatsModel: ObservableObject {
     private func writeDisplayBrightness(_ value: Double) {
         Self.loadDisplayServices()
         guard let fn = Self.dsSetFn else { return }
-        let clamped = max(0.18, min(1.0, value))
+        let clamped = max(0.08, min(1.0, value))
         _ = fn(CGMainDisplayID(), Float(clamped))
     }
 
+    // Weber-Fechner perceptual curve in log10(lux + 1) space, paired with AppleARMBacklight's
+    // 17-entry KTZ8866 exponential-inversion marketing table for smooth linear visual steps.
     private static func targetBrightness(forLux lux: Double) -> Double {
         let anchors: [(Double, Double)] = [
-            (0.0, 0.22), (5.0, 0.30), (20.0, 0.42),
-            (80.0, 0.56), (250.0, 0.72), (1000.0, 0.88), (5000.0, 1.00)
+            (0.0,    0.12),   // pitch dark room (readable, not blinding)
+            (2.0,    0.24),   // dim bedroom / night lamp
+            (10.0,   0.37),   // dim indoor
+            (40.0,   0.50),   // normal indoor
+            (150.0,  0.64),   // bright office / desk lamp
+            (500.0,  0.78),   // near window
+            (1500.0, 0.90),   // bright daylight shade
+            (4000.0, 1.00)    // outdoor / direct sun
         ]
         if lux <= anchors[0].0 { return anchors[0].1 }
+        let l = log10(lux + 1.0)
         for i in 1..<anchors.count {
-            let (x0, y0) = anchors[i - 1]
-            let (x1, y1) = anchors[i]
-            if lux <= x1 {
-                return y0 + (y1 - y0) * (lux - x0) / (x1 - x0)
+            if lux <= anchors[i].0 {
+                let x0 = log10(anchors[i - 1].0 + 1.0)
+                let x1 = log10(anchors[i].0 + 1.0)
+                let t = (l - x0) / max(1e-6, x1 - x0)
+                return anchors[i - 1].1 + (anchors[i].1 - anchors[i - 1].1) * t
             }
         }
         return 1.0
@@ -249,23 +259,25 @@ final class SystemStatsModel: ObservableObject {
                 }
             }
         }
-        // 2. Hardware Auto-Brightness (ams TCS3701 via SLPI, EMA smoothed + 3m manual override pause)
+        // 2. Hardware Auto-Brightness (ams TCS3701 via SLPI, log-lux EMA + rate-limited smooth glide + 3m manual pause)
         if autoBrightness && slpiStage >= 12 && alsSamples > 0 {
             let now = CFAbsoluteTimeGetCurrent()
             if let curB = readDisplayBrightness() {
-                if lastAutoBrightness >= 0 && abs(curB - lastAutoBrightness) > 0.045 {
+                if lastAutoBrightness >= 0 && abs(curB - lastAutoBrightness) > 0.055 {
                     autoBrightPauseUntil = now + 180.0
                     smoothedBrightness = curB
                     lastAutoBrightness = curB
                 } else if now >= autoBrightPauseUntil {
                     let raw = Self.targetBrightness(forLux: Double(alsMlux) / 1000.0)
                     if smoothedBrightness < 0 {
-                        smoothedBrightness = raw
-                    } else {
-                        let alpha = raw > smoothedBrightness ? 0.30 : 0.15
-                        smoothedBrightness = smoothedBrightness * (1.0 - alpha) + raw * alpha
+                        smoothedBrightness = curB
                     }
-                    if abs(smoothedBrightness - curB) >= 0.035 {
+                    let diff = raw - smoothedBrightness
+                    // Asymmetric smoothing + rate cap (<= 0.035 per tick brightening, <= 0.020 dimming) for silky transitions
+                    let alpha = diff > 0 ? 0.28 : 0.14
+                    let step = max(-0.020, min(0.035, diff * alpha))
+                    smoothedBrightness = max(0.08, min(1.0, smoothedBrightness + step))
+                    if abs(smoothedBrightness - curB) >= 0.015 {
                         writeDisplayBrightness(smoothedBrightness)
                         lastAutoBrightness = smoothedBrightness
                     }
@@ -744,7 +756,7 @@ struct DashboardView: View {
                     HStack(spacing: 6) {
                         Text("Xiaomi Pad 6 Max 14")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("v3.4")
+                        Text("v3.5")
                             .font(.system(size: 10, weight: .medium))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Color.primary.opacity(0.08))

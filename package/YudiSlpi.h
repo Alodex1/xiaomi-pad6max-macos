@@ -139,9 +139,10 @@ static inline int32_t slpiAccelToOrientation(int32_t ax, int32_t ay, int32_t az)
     const int32_t aay = ay < 0 ? -ay : ay;
     const int32_t aaz = az < 0 ? -az : az;
     if (aaz > 7500 && aax < 4500 && aay < 4500) return -1; /* lying flat */
-    /* Xiaomi Pad 6 Max 14 (yudi) landscape-native frame (+X=down/0°, -X=180°, +Y=right/270°, -Y=left/90°). */
-    if (aax >= aay && aax > 4000) return ax > 0 ? 0 : 180;
-    if (aay > aax && aay > 4000) return ay > 0 ? 270 : 90;
+    /* Xiaomi Pad 6 Max 14 (yudi) landscape-native frame matched to macOS CoreGraphics CCW rotation:
+     * +X=bottom (0°), -X=top (180°), +Y=right/USB-C down (90°), -Y=left short edge down (270°). */
+    if (aax >= aay && aax > 4500) return ax > 0 ? 0 : 180;
+    if (aay > aax && aay > 4500) return ay > 0 ? 90 : 270;
     return -1;
 }
 

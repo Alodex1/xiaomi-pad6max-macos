@@ -3,6 +3,20 @@
 BL_REPLS = [
     ('#include <libkern/c++/OSSymbol.h>',
      '#include <libkern/c++/OSSymbol.h>\n#include <libkern/libkern.h>'),
+    ('#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\nconstexpr uint32_t kMinNits = 1, kMinMilliNits = 1355, kMinLevel = 100;',
+     '#if 1 /* yudi macOS 4K: always enable 17-point KTZ8866 exponential-inversion brightness curve */\nconstexpr uint32_t kMinNits = 1, kMinMilliNits = 1355, kMinLevel = 100;'),
+    ('#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n#ifdef __APPLE__\n#define SHENG_BL_RO_CONST',
+     '#if 1\n#ifdef __APPLE__\n#define SHENG_BL_RO_CONST'),
+    ('        OSNumber *minMilli = OSNumber::withNumber(\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n            kMinMilliNits',
+     '        OSNumber *minMilli = OSNumber::withNumber(\n#if 1\n            kMinMilliNits'),
+    ('    void publishCalibration() {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n        if (OSData *marketing = OSData::withBytes(kMacMarketingTable',
+     '    void publishCalibration() {\n#if 1\n        if (OSData *marketing = OSData::withBytes(kMacMarketingTable'),
+    ('        const struct {const char *key; uint32_t nits;} fields[] = {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX\n            {"lMinProduct", (uint32_t)kMacMarketingTable[0]}',
+     '        const struct {const char *key; uint32_t nits;} fields[] = {\n#if 1\n            {"lMinProduct", (uint32_t)kMacMarketingTable[0]}'),
+    ('    static uint32_t milliNitsForLevel(uint32_t value) {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX',
+     '    static uint32_t milliNitsForLevel(uint32_t value) {\n#if 1'),
+    ('    static uint32_t levelForNits(int32_t fixed) {\n#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX',
+     '    static uint32_t levelForNits(int32_t fixed) {\n#if 1'),
     ('extern "C" {extern volatile int32_t native_backlight_stats[16];}',
      'extern "C" {extern volatile int32_t native_backlight_stats[16];}\n'
      'extern "C" int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));\n'

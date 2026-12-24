@@ -192,7 +192,7 @@ uint32_t gSpanX = 28800, gSpanY = 18000; // yudi NT36532 FW reports 28800 x 1800
 uint32_t gRot = 1;                        // 1: landscape X=sy (0..28799), Y=17999-sx (0..17999)
 int32_t gOffX = 0, gOffY = 0;             // optional pixel offsets (touch-x-off / touch-y-off)
 uint32_t gScaleX = 1000, gScaleY = 1000;  // optional per-mille scales (touch-x-scale / touch-y-scale)
-uint32_t gPollMs = 8, gIdleMs = 14;       // 125 Hz active (synced with 120 Hz vsync, deduplicated), 71 Hz idle
+uint32_t gPollMs = 4, gIdleMs = 8;        // 250 Hz active (above 120 Hz vsync, lift-debounced), 125 Hz idle
 uint8_t gFwInfo[16];
 uint8_t *gTxBuf, *gRxBuf;
 
@@ -749,8 +749,8 @@ void touchThread(void *, wait_result_t) {
     PE_parse_boot_argn("touch-idle-ms", &gIdleMs, sizeof(gIdleMs));
     if (gScaleX < 500u || gScaleX > 1500u) gScaleX = 1000u;
     if (gScaleY < 500u || gScaleY > 1500u) gScaleY = 1000u;
-    if (gPollMs < 2u || gPollMs > 20u) gPollMs = 8u;
-    if (gIdleMs < gPollMs || gIdleMs > 50u) gIdleMs = 14u;
+    if (gPollMs < 2u || gPollMs > 20u) gPollMs = 4u;
+    if (gIdleMs < gPollMs || gIdleMs > 50u) gIdleMs = 8u;
 
     gTxBuf = static_cast<uint8_t *>(IOMallocData(kNvtChunk + 8));
     gRxBuf = static_cast<uint8_t *>(IOMallocData(kNvtChunk + 8));
@@ -802,6 +802,7 @@ void touchThread(void *, wait_result_t) {
     uint8_t pt[kNvtPointLen];
     uint32_t seenIrq = gTouchIrqEvents;
     bool prevDown = false;
+    unsigned zeroStreak = 0;
     unsigned idleLoops = 0;
     unsigned healthTicks = 0;
     unsigned deadStreak = 0;
@@ -866,6 +867,7 @@ void touchThread(void *, wait_result_t) {
             if (id == 0 || id > kNvtFingers || (st != 1 && st != 2)) continue;
             const uint32_t rx = ((uint32_t)t[1] << 8) | t[2];
             const uint32_t ry = ((uint32_t)t[3] << 8) | t[4];
+            if (rx == 0u && ry == 0u) continue;
             if (count == 0) {
                 native_touch_raw_x = (int)rx;
                 native_touch_raw_y = (int)ry;
@@ -905,7 +907,8 @@ void touchThread(void *, wait_result_t) {
             ys[count] = outY;
             count++;
         }
-        if (count > 0 || prevDown) {
+        if (count > 0) {
+            zeroStreak = 0;
             bool changed = (count != lastPubCount);
             for (unsigned i = 0; !changed && i < count; ++i) {
                 if (ids[i] != lastPubIds[i] || xs[i] != lastPubXs[i] || ys[i] != lastPubYs[i]) changed = true;
@@ -920,7 +923,17 @@ void touchThread(void *, wait_result_t) {
                     lastPubYs[i] = ys[i];
                 }
             }
-            prevDown = count > 0;
+            prevDown = true;
+            idleLoops = 0;
+        } else if (prevDown) {
+            /* 2-poll (~8 ms) lift debounce prevents mid-scan SPI empty reads from firing false tip-up (断触). */
+            if (++zeroStreak >= 2u) {
+                native_touch_valid = native_touch_valid + 1;
+                publishFingers(0, nullptr, nullptr, nullptr);
+                lastPubCount = 0;
+                prevDown = false;
+                zeroStreak = 0;
+            }
             idleLoops = 0;
         } else if (idleLoops < 1000u) {
             ++idleLoops;

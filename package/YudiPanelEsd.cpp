@@ -299,7 +299,7 @@ void panelEsdWorker(void *, wait_result_t) {
     unsigned highStreak = 0;
     int32_t prevBl = -1;
     for (;;) {
-        IOSleep(500);
+        IOSleep(250);
         const int32_t curBl = (&native_backlight_stats) ? native_backlight_stats[2] : -1;
         // Detect display wake (backlight 0 -> >0) and verify NT36532 touch firmware survived sleep
         if (prevBl == 0 && curBl > 0 && yudi_touch_check_alive) {
@@ -315,7 +315,7 @@ void panelEsdWorker(void *, wait_result_t) {
         const uint32_t e0 = gpioIn(kPinEsd0);
         const uint32_t e1 = gpioIn(kPinEsd1);
         if (e0 || e1) {
-            if (++highStreak == 10u) {
+            if (++highStreak == 4u) {
                 const int rc = doRecover();
                 IOLog("YudiPanelEsd: recover #%u rc=%d esd=(%u,%u)\n",
                       gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1));

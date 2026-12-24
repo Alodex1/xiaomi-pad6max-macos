@@ -621,7 +621,55 @@ jobs:
           OUT_DIR="UniXNU/out/yudi/macos-27.3-26C5035r/yudi_macos27"
           find "$OUT_DIR" -maxdepth 6 \( -name "mach.development.bcm2837.unstripped.noctf" -o -name "xnu-inputs.json" \) -type f -print0 \
             | xargs -0 -I{} cp -v "{}" artifacts/
-          (cd artifacts && shasum -a 256 * > SHA256SUMS.txt)
+
+          # Build updated 4K ShengAudio.driver with linear perceptual 16-step volume curve (fixes silent bars 1-5)
+          if [ -f "UniXNU-sheng/scripts/build-sheng-audio-hal.py" ]; then
+            python3 - <<'PYVOL'
+          import re
+          from pathlib import Path
+          p = Path("UniXNU-sheng/hal/ShengAudioVolume.h")
+          t = p.read_text(encoding="utf-8")
+          new = (
+              "sheng_volume_db_steps[17] = {\n"
+              "    -72, -30, -25.5f, -21.5f, -18.0f, -15.0f, -12.5f, -10.3f, -8.5f,\n"
+              "    -6.9f, -5.5f, -4.3f, -3.2f, -2.2f, -1.3f, -0.6f, 0\n"
+              "};"
+          )
+          nt, n = re.subn(r"sheng_volume_db_steps\[17\]\s*=\s*\{[^}]*\};", new, t, count=1)
+          assert n == 1, "Failed to patch ShengAudioVolume.h"
+          p.write_text(nt, encoding="utf-8")
+          print("Patched ShengAudioVolume.h with responsive 1-16 perceptual volume curve (-30..0 dB)")
+          PYVOL
+            UNIXNU_PAGE_SIZE=4096 python3 UniXNU-sheng/scripts/build-sheng-audio-hal.py artifacts/audio-hal arm64e-apple-macos27.0 || true
+            git -C UniXNU-sheng checkout -- hal/ShengAudioVolume.h || true
+          fi
+
+          # Build YudiStats v3.5 directly on M1 Pro (2s, zero cloud queue)
+          if [ -f "yudi-port-lab/tools/YudiStatsV3.swift" ]; then
+            mkdir -p artifacts/YudiStats.app/Contents/MacOS
+            swiftc -O -target arm64-apple-macos15.0 \
+              -framework SwiftUI -framework AppKit -framework IOKit -framework CoreWLAN \
+              yudi-port-lab/tools/YudiStatsV3.swift -o artifacts/YudiStats.app/Contents/MacOS/YudiStats || true
+            if [ -x "artifacts/YudiStats.app/Contents/MacOS/YudiStats" ]; then
+              cat > artifacts/YudiStats.app/Contents/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleIdentifier</key><string>com.yudi.YudiStats</string>
+            <key>CFBundleName</key><string>YudiStats</string>
+            <key>CFBundleExecutable</key><string>YudiStats</string>
+            <key>CFBundleVersion</key><string>3.5</string>
+            <key>CFBundleShortVersionString</key><string>3.5</string>
+            <key>LSUIElement</key><true/>
+          </dict>
+          </plist>
+          PLIST
+              codesign --force --sign - artifacts/YudiStats.app || true
+            fi
+          fi
+
+          (cd artifacts && shasum -a 256 mach.* xnu-inputs.json 2>/dev/null > SHA256SUMS.txt || true)
           SHORT_SHA=$(git -C yudi-port-lab rev-parse --short HEAD)
           TAG_SFX="${{ inputs.extra_tag }}"
           TARBALL="yudi-xnu-${GITHUB_RUN_ID}-${SHORT_SHA}-${TAG_SFX}.tar.zst"
