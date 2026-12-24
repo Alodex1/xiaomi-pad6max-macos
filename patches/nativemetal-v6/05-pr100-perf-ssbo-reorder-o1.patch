@@ -1,4 +1,4 @@
-From 1328ceaf2095e8eb6b78bd2a3021e637f9a56e92 Mon Sep 17 00:00:00 2001
+From 76edd329ae943bb152cbe8a1e1c596e43141c2f7 Mon Sep 17 00:00:00 2001
 From: breezecz <230929791+breezeczz@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 19:56:55 +0900
 Subject: [PATCH] perf(compute,metal-plan): 256 MiB SSBO threshold, RO
@@ -15,10 +15,10 @@ Subject: [PATCH] perf(compute,metal-plan): 256 MiB SSBO threshold, RO
  4 files changed, 73 insertions(+), 37 deletions(-)
 
 diff --git a/cpp/air-to-nir/src/air_cache.cpp b/cpp/air-to-nir/src/air_cache.cpp
-index 335e1fd..db86641 100644
+index b16adfd..08f470d 100644
 --- a/cpp/air-to-nir/src/air_cache.cpp
 +++ b/cpp/air-to-nir/src/air_cache.cpp
-@@ -575,6 +575,7 @@ NmAirStatus nm_air_cache_compute_key(uint32_t chip_id,
+@@ -589,6 +589,7 @@ NmAirStatus nm_air_cache_compute_key(uint32_t chip_id,
      put_u32(buf, req->flags & kSemanticCompileFlagsMask);
      for (int i = 0; i < 3; ++i) put_u32(buf, req->local_size_override[i]);
      put_u32(buf, req->global_addr_buffer_mask);
@@ -27,10 +27,10 @@ index 335e1fd..db86641 100644
          return NM_AIR_ERR_INVALID_ARGUMENT;
      }
 diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
-index 360e292..ef96164 100644
+index 6a515c1..5834cb1 100644
 --- a/cpp/air-to-nir/src/air_to_nir.cpp
 +++ b/cpp/air-to-nir/src/air_to_nir.cpp
-@@ -5472,7 +5472,13 @@ private:
+@@ -5522,7 +5522,13 @@ private:
          if (ptr.kind == PtrKind::GlobalAddr) {
              nir_def *addr = effective_global_va(ptr);
              const uint32_t elem_bytes = std::max(1u, load_bs / 8u);
@@ -46,10 +46,10 @@ index 360e292..ef96164 100644
                  : (!(ptr.access & NM_AIR_ACCESS_WRITE)
                         ? static_cast<enum gl_access_qualifier>(ACCESS_NON_WRITEABLE)
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 3868a90..42a6c68 100644
+index 907663c..d972a53 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -34106,7 +34106,7 @@ - (void)_dispatchInternalWithGrid:(MTLSize)threadgroupsPerGrid
+@@ -34270,7 +34270,7 @@ - (void)_dispatchInternalWithGrid:(MTLSize)threadgroupsPerGrid
                  const uint64_t sz = _boundSizes[encSlot]
                      ? _boundSizes[encSlot]
                      : ((b->_length > off) ? (b->_length - off) : 0ULL);

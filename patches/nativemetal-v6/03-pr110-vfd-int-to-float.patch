@@ -1,4 +1,4 @@
-From 7c7f786fb81b9baae7430d13c363455f7163bcce Mon Sep 17 00:00:00 2001
+From ba7fbd2a5b729ff5dd58a5aa895009ffc51546b4 Mon Sep 17 00:00:00 2001
 From: vivian Davis <viviandavis9270@gmail.com>
 Date: Thu, 24 Dec 2026 02:52:43 +0800
 Subject: [PATCH] fix(vertex): preserve floating input conversion for integer
@@ -106,10 +106,10 @@ index 2c63c02..0aaaf67 100644
  } NmAirIoSlot;
  
 diff --git a/cpp/air-to-nir/src/air_cache.cpp b/cpp/air-to-nir/src/air_cache.cpp
-index 335e1fd..45c5d58 100644
+index b4441e1..b16adfd 100644
 --- a/cpp/air-to-nir/src/air_cache.cpp
 +++ b/cpp/air-to-nir/src/air_cache.cpp
-@@ -834,6 +834,7 @@ NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
+@@ -848,6 +848,7 @@ NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
          put_u32(payload, x.bary);
          put_u32(payload, x.flat);
          put_u32(payload, x.aliased_components);
@@ -117,7 +117,7 @@ index 335e1fd..45c5d58 100644
          put_fixed_str(payload, x.name, sizeof(x.name));
      }
      for (uint32_t i = 0; i < r.output_count; ++i) {
-@@ -849,6 +850,7 @@ NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
+@@ -863,6 +864,7 @@ NmAirCacheStatus nm_air_cache_store(const char *cache_dir,
          put_u32(payload, x.bary);
          put_u32(payload, x.flat);
          put_u32(payload, x.aliased_components);
@@ -125,7 +125,7 @@ index 335e1fd..45c5d58 100644
          put_fixed_str(payload, x.name, sizeof(x.name));
      }
      for (uint32_t i = 0; i < r.func_constant_count; ++i) {
-@@ -1077,7 +1079,7 @@ static NmAirCacheStatus decode_cache_blob(const uint8_t *raw_data,
+@@ -1091,7 +1093,7 @@ static NmAirCacheStatus decode_cache_blob(const uint8_t *raw_data,
          if (!(rd.get_u32(x.location) && rd.get_u32(x.slot) && rd.get_u32(x.regid) &&
                rd.get_u32(x.inloc) && rd.get_u32(x.compmask) && rd.get_u32(x.half) &&
                rd.get_u32(x.sysval) && rd.get_u32(x.interp_mode) && rd.get_u32(x.bary) &&
@@ -134,7 +134,7 @@ index 335e1fd..45c5d58 100644
                rd.get_fixed_str(x.name, sizeof(x.name)))) {
              return fail_load(NM_AIR_CACHE_ERR_CORRUPT);
          }
-@@ -1090,7 +1092,7 @@ static NmAirCacheStatus decode_cache_blob(const uint8_t *raw_data,
+@@ -1104,7 +1106,7 @@ static NmAirCacheStatus decode_cache_blob(const uint8_t *raw_data,
          if (!(rd.get_u32(x.location) && rd.get_u32(x.slot) && rd.get_u32(x.regid) &&
                rd.get_u32(x.inloc) && rd.get_u32(x.compmask) && rd.get_u32(x.half) &&
                rd.get_u32(x.sysval) && rd.get_u32(x.interp_mode) && rd.get_u32(x.bary) &&
@@ -379,10 +379,10 @@ index 1ea6563..f163855 100644
  }
  
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index a2e0ced..c9b1726 100644
+index 9537bb6..907663c 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -46249,7 +46249,8 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
+@@ -46328,7 +46328,8 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
                  for (uint32_t k = 0; k < vr.input_count && vr.inputs != nullptr; ++k) {
                      if (!vr.inputs[k].sysval && vr.inputs[k].location == (uint32_t)a) {
                          const uint32_t cmask = vr.inputs[k].compmask & 0xFu;
@@ -392,7 +392,7 @@ index a2e0ced..c9b1726 100644
                          foundAttr = YES;
                          break;
                      }
-@@ -46318,6 +46319,19 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
+@@ -46397,6 +46398,19 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
              parsedAttrs[attrCount].offset = (uint32_t)ad.offset;
              parsedAttrs[attrCount].vertex_format = vfmt;
              parsedAttrs[attrCount].dst_regid = attrDstRegid;
@@ -412,7 +412,7 @@ index a2e0ced..c9b1726 100644
              parsedAttrMetalLoc[attrCount] = (uint32_t)a;
              attrCount += 1;
          }
-@@ -47296,7 +47310,8 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
+@@ -47375,7 +47389,8 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
                                          const uint32_t rId = bvr.inputs[k].regid & 0xFFu;
                                          if (rId != 0xFCu) {
                                              const uint32_t cmask = bvr.inputs[k].compmask & 0xFu;

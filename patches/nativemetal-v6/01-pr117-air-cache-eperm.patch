@@ -1,4 +1,4 @@
-From 91e8be3f7e1ab65b53a03ae6047e0c9afb80669f Mon Sep 17 00:00:00 2001
+From 9ed31b50d02a13a59c3f1581e9df28d5318078c9 Mon Sep 17 00:00:00 2001
 From: nwjq <22236457+nwjq@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 14:14:20 +0800
 Subject: [PATCH] fix(air-cache): keep completed macOS cache writes when fsync

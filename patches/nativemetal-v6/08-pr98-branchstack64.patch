@@ -1,4 +1,4 @@
-From bf5c08a3e7102df1b7e3ea72be3efb976428794e Mon Sep 17 00:00:00 2001
+From 31de95f8cf4d5116385a6ed16a307993398bd67d Mon Sep 17 00:00:00 2001
 From: nil <nil>
 Date: Mon, 21 Dec 2026 22:45:55 +0100
 Subject: [PATCH] pm4: accept BRANCHSTACK 64, the ir3 cap
@@ -48,10 +48,10 @@ index ad89251..940b6b4 100644
      bool valid = false;
      uint64_t shader_va = 0;
 diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
-index daae07a..cba36ea 100644
+index d0121a2..d353d7a 100644
 --- a/cpp/pm4-a740/src/emitter.cpp
 +++ b/cpp/pm4-a740/src/emitter.cpp
-@@ -7851,7 +7851,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+@@ -7888,7 +7888,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
                  cs.half_regs = static_cast<uint32_t>(cmd.inline_args[3]);
                  cs.branchstack = static_cast<uint32_t>(cmd.inline_args[4]);
                  if (cs.constlen_vec4s > 512u || cs.full_regs > 63u ||
@@ -74,7 +74,7 @@ index b62dcef..6465bf4 100644
      }
      if (state.pvtmem_size_per_item != 0u || state.pvtmem_total_size != 0u || state.pvtmem_va != 0ULL) {
 diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
-index 846f918..00a1f81 100644
+index 91f5bad..15b8d2e 100644
 --- a/cpp/pm4-a740/src/sysmem_3d.cpp
 +++ b/cpp/pm4-a740/src/sysmem_3d.cpp
 @@ -2315,8 +2315,8 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
@@ -98,7 +98,7 @@ index 846f918..00a1f81 100644
          return NM_EMIT_ERR_INVALID_ARGUMENT;
      }
 diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
-index 1ea6563..6d8ab5a 100644
+index 5f2365b..32ea3bb 100644
 --- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
 +++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
 @@ -936,6 +936,31 @@ void test_phase3_layer1_sysmem_3d_and_negatives(const char *rd_3d_path) {

@@ -1,4 +1,4 @@
-From b6e3dbbd064ecbf1de313c2ae4610945972d16a1 Mon Sep 17 00:00:00 2001
+From a92119a6dcf8677d30b12397504b7dde8dcea645 Mon Sep 17 00:00:00 2001
 From: Tinnci <23432137+Tinnci@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 22:57:35 +0800
 Subject: [PATCH] fix(objc): stop auto-committing in waitUntil* and guard

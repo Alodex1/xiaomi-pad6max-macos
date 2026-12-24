@@ -1,4 +1,4 @@
-From 6e637b2f02fd61bb2ffacf17b1fab7d329709a36 Mon Sep 17 00:00:00 2001
+From 8eaac7fb7557cfc68b866621c47be49c55f069ea Mon Sep 17 00:00:00 2001
 From: pidbid <wicos@wicos.cn>
 Date: Tue, 22 Dec 2026 12:24:45 +0800
 Subject: [PATCH] metal: materialize library prototypes on demand and retain
@@ -8,14 +8,14 @@ Keep reflection names available without constructing every function. Serialize t
 
 AI-assisted: OpenAI via omp.
 ---
- .../NativeAdrenoMetalV2.mm                    | 79 ++++++++++++++-----
- 1 file changed, 58 insertions(+), 21 deletions(-)
+ .../NativeAdrenoMetalV2.mm                    | 75 +++++++++++++------
+ 1 file changed, 54 insertions(+), 21 deletions(-)
 
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 32d6a8b..f8a8800 100644
+index 874f56b..4ade587 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -11582,13 +11582,26 @@ + (instancetype)_encoderWithDevice:(id<MTLDevice>)device
+@@ -11630,13 +11630,26 @@ + (instancetype)_encoderWithDevice:(id<MTLDevice>)device
                           alignHint:(NSUInteger)alignHint;
  @end
  
@@ -43,7 +43,7 @@ index 32d6a8b..f8a8800 100644
      NSMutableArray<NSString *> *_externFunctionNames;
      BOOL _shaderValidationEnabled;
      BOOL _isOpenCL;
-@@ -11603,6 +11616,7 @@ @interface NMV2Library : NMV2Object <MTLLibrary> {
+@@ -11651,6 +11664,7 @@ @interface NMV2Library : NMV2Object <MTLLibrary> {
      uint64_t _diagSpecCacheHits;
      uint64_t _diagSpecCacheMisses;
  }
@@ -51,7 +51,7 @@ index 32d6a8b..f8a8800 100644
  @property(copy, nullable) NSString *label;
  @end
  
-@@ -19686,9 +19700,12 @@ static NmEmitStatus nm_v2_pack_ubo_or_stage(NMV2CommandBuffer *cmdBuf,
+@@ -19738,9 +19752,12 @@ static NmEmitStatus nm_v2_pack_ubo_or_stage(NMV2CommandBuffer *cmdBuf,
              NM_V2_NOTE_UNSUPPORTED("foreign preloaded library ignored");
              continue;
          }
@@ -67,18 +67,7 @@ index 32d6a8b..f8a8800 100644
          }
          [lists addObject:libFns];
      }
-@@ -22771,6 +22788,10 @@ - (void)setDepthStencilStates:(const id<MTLDepthStencilState> __nullable [__nonn
-     fn->_idivUboCount = src->_idivUboCount;
-     memcpy(fn->_idivUboSlots, src->_idivUboSlots, sizeof(fn->_idivUboSlots));
-     memcpy(fn->_idivUboOffsets, src->_idivUboOffsets, sizeof(fn->_idivUboOffsets));
-+    fn->_uboSpecCount = src->_uboSpecCount;
-+    memcpy(fn->_uboSpecSlots, src->_uboSpecSlots, sizeof(fn->_uboSpecSlots));
-+    memcpy(fn->_uboSpecOffsets, src->_uboSpecOffsets, sizeof(fn->_uboSpecOffsets));
-+    memcpy(fn->_uboSpecValues, src->_uboSpecValues, sizeof(fn->_uboSpecValues));
- #if NM_V2_HAS_AIR_COMPILER
-     if (src->_hasAirCompiled) {
-         fn->_airCompiled = src->_airCompiled;
-@@ -22805,6 +22826,21 @@ - (void)setDepthStencilStates:(const id<MTLDepthStencilState> __nullable [__nonn
+@@ -22863,6 +22880,21 @@ - (void)setDepthStencilStates:(const id<MTLDepthStencilState> __nullable [__nonn
  
  @implementation NMV2Library
  + (const char *)nmV2ReferenceIOGPUClassName { return "_MTLLibrary"; }
@@ -100,7 +89,7 @@ index 32d6a8b..f8a8800 100644
  // A fresh clone of the cached compile for `cacheKey`, or nil.
  - (NMV2Function *)_newCachedSpecializedFunctionForKey:(NSString *)cacheKey {
      if (!cacheKey) return nil;
-@@ -22879,7 +22915,7 @@ - (id)reflectionForFunctionWithName:(NSString *)name {
+@@ -22937,7 +22969,7 @@ - (id)reflectionForFunctionWithName:(NSString *)name {
      NMV2Function *proto = nil;
      id appleLib = nil;
      NMV2_LOCK_RAW(_appleLibLock) {
@@ -109,7 +98,7 @@ index 32d6a8b..f8a8800 100644
          if (!proto) appleLib = _appleLibrary;
      }
      if (!proto && appleLib && [appleLib respondsToSelector:@selector(newFunctionWithName:)]) {
-@@ -22891,7 +22927,7 @@ - (id)reflectionForFunctionWithName:(NSString *)name {
+@@ -22949,7 +22981,7 @@ - (id)reflectionForFunctionWithName:(NSString *)name {
                  _device, wrapSel, appleFn, (MTLFunctionType)0, "NMV2Library.newFunctionWithName:");
              if ([wrapped isKindOfClass:[NMV2Function class]]) {
                  NMV2_LOCK_RAW(_appleLibLock) {
@@ -118,7 +107,7 @@ index 32d6a8b..f8a8800 100644
                      if (existing) {
                          proto = existing;
                      } else {
-@@ -22932,7 +22968,7 @@ - (id)reflectionForFunctionWithName:(NSString *)name {
+@@ -22990,7 +23022,7 @@ - (id)reflectionForFunctionWithName:(NSString *)name {
      }
      NMV2Function *proto = nil;
      NMV2_LOCK_RAW(_appleLibLock) {
@@ -127,7 +116,7 @@ index 32d6a8b..f8a8800 100644
      }
      if (!proto) {
          if (error) {
-@@ -23171,7 +23207,9 @@ - (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error {
+@@ -23229,7 +23261,9 @@ - (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error {
      if (srcLang == 1u) {
          lib->_isOpenCL = YES;
      }
@@ -138,7 +127,7 @@ index 32d6a8b..f8a8800 100644
          proto->_dependentLibraries = lib->_dependentLibraries;
          if (lib->_isOpenCL) {
              proto->_isOpenCL = YES;
-@@ -43379,22 +43417,18 @@ - (id)newPipelineLibraryWithFilePath:(NSString *)filepath error:(NSError **)erro
+@@ -43467,22 +43501,18 @@ - (id)newPipelineLibraryWithFilePath:(NSString *)filepath error:(NSError **)erro
          if (!funcs[i].name || !funcs[i].name[0]) continue;
          NSString *fnName = [NSString stringWithUTF8String:funcs[i].name];
          if (!fnName || fnName.length == 0) continue;
@@ -169,7 +158,7 @@ index 32d6a8b..f8a8800 100644
      }
      if (funcs) nm_air_metallib_free_functions(funcs);
      return lib;
-@@ -48254,7 +48288,10 @@ - (instancetype)initWithAcceleratorPort:(io_service_t)port {
+@@ -48357,7 +48387,10 @@ - (instancetype)initWithAcceleratorPort:(io_service_t)port {
      NMV2Library *nvLib = (NMV2Library *)lib;
      NSString *key = nm_v2_library_spec_cache_key(fnName, fcHash);
      if (!key || [nvLib _newCachedSpecializedFunctionForKey:key] != nil) return NO;

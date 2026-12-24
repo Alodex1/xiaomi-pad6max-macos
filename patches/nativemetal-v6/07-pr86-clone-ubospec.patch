@@ -1,4 +1,4 @@
-From ef886a441707e71b6b35a7d59903720b67729938 Mon Sep 17 00:00:00 2001
+From 4710409ce40945cec91370723c673c132b90b870 Mon Sep 17 00:00:00 2001
 From: huanmeng <73157362+zus12873@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 21:39:44 +0800
 Subject: [PATCH] fix(objc): copy _uboSpec* and _binningVariant* ivars in
@@ -9,10 +9,10 @@ Subject: [PATCH] fix(objc): copy _uboSpec* and _binningVariant* ivars in
  1 file changed, 6 insertions(+)
 
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 835c212..80db348 100644
+index d972a53..874f56b 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -21927,12 +21927,18 @@ - (void)setDepthStencilStates:(const id<MTLDepthStencilState> __nullable [__nonn
+@@ -22823,12 +22823,18 @@ - (void)setDepthStencilStates:(const id<MTLDepthStencilState> __nullable [__nonn
      fn->_idivUboCount = src->_idivUboCount;
      memcpy(fn->_idivUboSlots, src->_idivUboSlots, sizeof(fn->_idivUboSlots));
      memcpy(fn->_idivUboOffsets, src->_idivUboOffsets, sizeof(fn->_idivUboOffsets));

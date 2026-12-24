@@ -1,4 +1,4 @@
-From 9a05ea720a6a986b43cf853bee3a33d3a529f4c6 Mon Sep 17 00:00:00 2001
+From 1ea212e76c8da685ac5b0bdf2e6bcd74f8dd4134 Mon Sep 17 00:00:00 2001
 From: nil <nil>
 Date: Wed, 23 Dec 2026 15:58:09 +0100
 Subject: [PATCH] air: give compute kernels 32-lane SIMD-groups
@@ -35,7 +35,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  4 files changed, 147 insertions(+), 61 deletions(-)
 
 diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
-index 2c63c02..8eed3a1 100644
+index 0aaaf67..64bf66f 100644
 --- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
 +++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
 @@ -90,7 +90,7 @@ enum NmAirReflectionFlags {
@@ -48,7 +48,7 @@ index 2c63c02..8eed3a1 100644
      NM_AIR_REFL_CS_WGS_LOOP        = 1u << 28, /* Compute loop step/bound depends on workgroup_size */
  };
 diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
-index 360e292..3b750b4 100644
+index 4951a62..6a515c1 100644
 --- a/cpp/air-to-nir/src/air_to_nir.cpp
 +++ b/cpp/air-to-nir/src/air_to_nir.cpp
 @@ -650,6 +650,7 @@ public:
@@ -160,7 +160,7 @@ index 360e292..3b750b4 100644
                      nir_def *wgs = nir_load_workgroup_size(&b_);
                      nir_def *tot = nir_imul(&b_, nir_channel(&b_, wgs, 0),
                                              nir_imul(&b_, nir_channel(&b_, wgs, 1), nir_channel(&b_, wgs, 2)));
-@@ -7751,7 +7800,7 @@ private:
+@@ -7752,7 +7801,7 @@ private:
              decode_air_barrier_args(is_simd ? SCOPE_SUBGROUP : SCOPE_WORKGROUP, modes, sem, mscope);
              idx.execution_scope = is_simd ? SCOPE_SUBGROUP : SCOPE_WORKGROUP;
              if (modes != 0 && sem != 0 && mscope > SCOPE_INVOCATION) {
@@ -169,7 +169,7 @@ index 360e292..3b750b4 100644
                                         ? SCOPE_WORKGROUP
                                         : mscope;
                  idx.memory_semantics = sem;
-@@ -8762,10 +8811,6 @@ private:
+@@ -8763,10 +8812,6 @@ private:
              meta_.uses_subgroups = true;
              nir_def *v = a0();
              const bool is_quad = starts_with(op, "air.quad_");
@@ -180,7 +180,7 @@ index 360e292..3b750b4 100644
              const bool is_fp = contains(op, "f32") || contains(op, "f16");
              const bool is_s = contains(op, ".s.");
              nir_op rop = nir_op_iadd;
-@@ -8779,7 +8824,10 @@ private:
+@@ -8780,7 +8825,10 @@ private:
              struct _nir_reduce_indices ridx{};
              ridx.reduction_op = static_cast<unsigned>(rop);
              ridx.cluster_size = is_quad ? 4u : 0u;
@@ -192,7 +192,7 @@ index 360e292..3b750b4 100644
              return true;
          }
          // 2. Subgroup prefix scans: simd_prefix_{inclusive,exclusive}_{sum,product}
-@@ -8787,10 +8835,6 @@ private:
+@@ -8788,10 +8836,6 @@ private:
               starts_with(op, "air.simd_prefix_exclusive_sum.") ||
               starts_with(op, "air.simd_prefix_inclusive_product.") ||
               starts_with(op, "air.simd_prefix_exclusive_product.")) && a0()) {
@@ -203,7 +203,7 @@ index 360e292..3b750b4 100644
              meta_.uses_subgroups = true;
              nir_def *v = a0();
              const bool is_inc = contains(op, "_inclusive_");
-@@ -8801,11 +8845,13 @@ private:
+@@ -8802,11 +8846,13 @@ private:
              if (is_inc) {
                  struct _nir_inclusive_scan_indices sidx{};
                  sidx.reduction_op = static_cast<unsigned>(rop);
@@ -219,7 +219,7 @@ index 360e292..3b750b4 100644
              }
              return true;
          }
-@@ -8817,14 +8863,14 @@ private:
+@@ -8818,14 +8864,14 @@ private:
          if (starts_with(op, "air.simd_shuffle.") && a0() && a1()) {
              meta_.uses_subgroups = true;
              nir_def *lane = as_u32(a1());
@@ -236,7 +236,7 @@ index 360e292..3b750b4 100644
                  nir_def *hw = nir_load_subgroup_invocation(&b_);
                  nir_def *tgt = sgm_mask_lane(nir_iadd(&b_, nir_iand_imm(&b_, hw, 31), delta));
                  out.ssa = apply_per_comp(a0(), [&](nir_def *c) { return _nir_build_shuffle(&b_, c, tgt); });
-@@ -8836,7 +8882,7 @@ private:
+@@ -8837,7 +8883,7 @@ private:
          if (starts_with(op, "air.simd_shuffle_up.") && a0() && a1()) {
              meta_.uses_subgroups = true;
              nir_def *delta = as_u32(a1());
@@ -245,7 +245,7 @@ index 360e292..3b750b4 100644
                  nir_def *hw = nir_load_subgroup_invocation(&b_);
                  nir_def *tgt = sgm_mask_lane(nir_isub(&b_, nir_iand_imm(&b_, hw, 31), delta));
                  out.ssa = apply_per_comp(a0(), [&](nir_def *c) { return _nir_build_shuffle(&b_, c, tgt); });
-@@ -8848,7 +8894,7 @@ private:
+@@ -8849,7 +8895,7 @@ private:
          if (starts_with(op, "air.simd_shuffle_xor.") && a0() && a1()) {
              meta_.uses_subgroups = true;
              nir_def *mask = as_u32(a1());
@@ -254,7 +254,7 @@ index 360e292..3b750b4 100644
              out.ssa = apply_per_comp(a0(), [&](nir_def *c) { return _nir_build_shuffle_xor(&b_, c, mask); });
              return true;
          }
-@@ -8859,7 +8905,7 @@ private:
+@@ -8860,7 +8906,7 @@ private:
              nir_def *inv = nir_load_subgroup_invocation(&b_);
              nir_def *d = as_u32(a1());
              nir_def *target = nullptr;
@@ -263,7 +263,7 @@ index 360e292..3b750b4 100644
                  nir_def *sg = nir_iand_imm(&b_, inv, 31);
                  target = sgm_mask_lane(is_down ? nir_iadd(&b_, sg, d) : nir_isub(&b_, sg, d));
              } else {
-@@ -8872,7 +8918,7 @@ private:
+@@ -8873,7 +8919,7 @@ private:
          if (starts_with(op, "air.simd_broadcast.") && a0() && a1()) {
              meta_.uses_subgroups = true;
              nir_def *lane = as_u32(a1());
@@ -272,7 +272,7 @@ index 360e292..3b750b4 100644
                  nir_def *tgt = sgm_mask_lane(lane);
                  out.ssa = apply_per_comp(a0(), [&](nir_def *c) { return _nir_build_shuffle(&b_, c, tgt); });
              } else {
-@@ -8881,65 +8927,48 @@ private:
+@@ -8882,65 +8928,48 @@ private:
              return true;
          }
          if (starts_with(op, "air.simd_broadcast_first.") && a0()) {
@@ -351,7 +351,7 @@ index 360e292..3b750b4 100644
              return true;
          }
          if (op == "air.simd_is_helper_thread") {
-@@ -8952,22 +8981,20 @@ private:
+@@ -8953,22 +8982,20 @@ private:
              return true;
          }
          if (starts_with(op, "air.is_uniform.") && a0()) {
@@ -378,7 +378,7 @@ index 360e292..3b750b4 100644
              uint32_t dnc = 1, dbs = 1; bool dfp = false;
              get_vec_info(inst.type_id, dnc, dbs, dfp);
              out.ssa = (dbs == 1) ? voted : nir_b2iN(&b_, voted, dbs);
-@@ -8976,7 +9003,7 @@ private:
+@@ -8977,7 +9004,7 @@ private:
          if (starts_with(op, "air.get_simdgroup_size")) {
              meta_.uses_subgroups = true;
              out.ssa = cast_sysval_to_type(
