@@ -1,0 +1,88 @@
+From 91e8be3f7e1ab65b53a03ae6047e0c9afb80669f Mon Sep 17 00:00:00 2001
+From: nwjq <22236457+nwjq@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:14:20 +0800
+Subject: [PATCH] fix(air-cache): keep completed macOS cache writes when fsync
+ returns EPERM
+
+WebKit can allow a complete cache write and rename but deny sync. Keep checking write, close and rename, and reject all other sync errors. The loader rejects incomplete entries on size or digest mismatch.
+---
+ cpp/air-to-nir/src/air_cache.cpp              | 10 ++++-
+ .../tests/test_cache_sync_macos.cpp           | 45 +++++++++++++++++++
+ 2 files changed, 54 insertions(+), 1 deletion(-)
+ create mode 100644 cpp/air-to-nir/tests/test_cache_sync_macos.cpp
+
+diff --git a/cpp/air-to-nir/src/air_cache.cpp b/cpp/air-to-nir/src/air_cache.cpp
+index 2bfc758..b4441e1 100644
+--- a/cpp/air-to-nir/src/air_cache.cpp
++++ b/cpp/air-to-nir/src/air_cache.cpp
+@@ -293,7 +293,15 @@ bool fsync_fd(int fd) {
+ #if defined(F_FULLFSYNC) && (!defined(__APPLE__) || (defined(TARGET_OS_OSX) && TARGET_OS_OSX))
+     if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
+ #endif
+-    return ::fsync(fd) == 0;
++    if (::fsync(fd) == 0) return true;
++#if defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
++    // The WebKit GPU sandbox can allow writes and rename but deny sync.
++    // Only this disposable cache tolerates that denial. A partial entry
++    // after a crash will fail the length or digest check on load.
++    return errno == EPERM;
++#else
++    return false;
++#endif
+ }
+ 
+ bool is_metal_sandbox_cache_dir(const char *cache_dir) {
+diff --git a/cpp/air-to-nir/tests/test_cache_sync_macos.cpp b/cpp/air-to-nir/tests/test_cache_sync_macos.cpp
+new file mode 100644
+index 0000000..c928f48
+--- /dev/null
++++ b/cpp/air-to-nir/tests/test_cache_sync_macos.cpp
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Standalone macOS regression. From cpp/air-to-nir run
++// clang++ -std=c++20 -Iinclude -Wl,-dead_strip tests/test_cache_sync_macos.cpp src/mtlb_parser.cpp -o /tmp/cache-sync
++#include <cassert>
++#include <cerrno>
++#include <cstdlib>
++#include <filesystem>
++#include <fcntl.h>
++#include <unistd.h>
++
++static int syncError;
++static int testFsync(int) { errno = syncError; return syncError ? -1 : 0; }
++static int testFcntl(int, int, ...) { errno = EPERM; return -1; }
++
++// Keep the store, digest, close and atomic rename real. Only inject sync failures.
++#define fsync testFsync
++#define fcntl testFcntl
++#include "../src/air_cache.cpp"
++#undef fcntl
++#undef fsync
++const char *nm_air_compiler_revision() { return "cache-sync-test"; }
++
++int main() {
++    namespace fs = std::filesystem;
++    char tmp[] = "/tmp/nm-sync-XXXXXX";
++    assert(mkdtemp(tmp));
++    NmAirCacheKey key{};
++    memset(key.hex, '0', 64);
++    NmAirCompiledShader shader{};
++    uint8_t code[16]{};
++    shader.ir3_bytes = code;
++    shader.ir3_byte_count = shader.reflection.binary_bytes = sizeof(code);
++    shader.reflection.chip_id = NM_AIR_CHIP_ADRENO_740;
++    const auto file = cache_entry_path(tmp, key);
++    for (int error : {EIO, ENOSPC, EACCES, EPERM, 0}) {
++        syncError = error;
++        const auto status = nm_air_cache_store(tmp, &key, &shader);
++        const bool publish = error == 0 || error == EPERM;
++        assert(status == (publish ? NM_AIR_CACHE_STORED : NM_AIR_CACHE_ERR_IO));
++        assert(fs::exists(file) == publish);
++        if (publish) fs::remove(file);
++        assert(fs::is_empty(fs::path(file).parent_path()));
++    }
++    fs::remove_all(tmp);
++}
+-- 
+2.39.2 (Apple Git-143)
+

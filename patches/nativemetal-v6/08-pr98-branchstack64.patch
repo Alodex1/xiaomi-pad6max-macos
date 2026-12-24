@@ -1,0 +1,138 @@
+From bf5c08a3e7102df1b7e3ea72be3efb976428794e Mon Sep 17 00:00:00 2001
+From: nil <nil>
+Date: Mon, 21 Dec 2026 22:45:55 +0100
+Subject: [PATCH] pm4: accept BRANCHSTACK 64, the ir3 cap
+
+ir3_shader_branchstack_hw() is align(MIN2(branchstack, max_branchstack), 2)
+with max_branchstack = 64, and SP_*_CNTL_0.BRANCHSTACK is a 7-bit field, so a
+shader whose divergence depth reaches the cap reports exactly 64. The render
+(VS, FS, binning VS) and compute pipeline checks rejected anything above 63
+with INVALID_ARGUMENT, dropping every command buffer that bound such a shader.
+
+On onepluspad 0.14.0 with NativeMetal as the system Metal plugin, macOS
+WindowServer has one such fragment shader: for a few seconds after login
+nearly every WindowServer command buffer failed (GMEM begin_pass and
+BIND_RENDER_PIPELINE, status -1). Found by replaying the NMEMITF3 dumps from
+the device with tools/nm-emit-replay; with this change all of them emit.
+
+This affects every chip, not only Adreno 830. NM_MAX_BRANCHSTACK_HW names the
+limit; a pm4 test checks 64 is accepted and 65 refused on A740/A750 (A830
+joins the loop in A8XX builds, which arrive later in this series).
+
+Verified on the build VM: pm4 tests, RD captures byte-identical, -Werror
+(g++, clang++-21), the three WindowServer dumps replay with status 0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/include/pm4_a740/ib_writer.hpp |  5 +++++
+ cpp/pm4-a740/src/emitter.cpp                |  2 +-
+ cpp/pm4-a740/src/ib_writer.cpp              |  2 +-
+ cpp/pm4-a740/src/sysmem_3d.cpp              |  6 ++---
+ cpp/pm4-a740/tests/pm4_a740_test.cpp        | 25 +++++++++++++++++++++
+ 5 files changed, 35 insertions(+), 5 deletions(-)
+
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index ad89251..940b6b4 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -95,6 +95,11 @@ constexpr uint32_t NM_CS_REFLECT_ROUND_ROBIN    = 1u << 8;
+ constexpr uint32_t NM_CS_REFLECT_USES_SUBGROUPS = 1u << 9;
+ constexpr uint32_t NM_CS_REFLECT_WRITES_3D_IMG  = 1u << 10;
+ 
++// Largest SP_*_CNTL_0.BRANCHSTACK value ir3 emits: ir3_shader_branchstack_hw() is
++// align(MIN2(branchstack, compiler->max_branchstack = 64), 2), so 64 is valid (the field is 7 bits).
++// A shader whose divergence depth reaches the cap reports exactly 64.
++constexpr uint32_t NM_MAX_BRANCHSTACK_HW = 64u;
++
+ struct PersistentComputeState {
+     bool valid = false;
+     uint64_t shader_va = 0;
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index daae07a..cba36ea 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -7851,7 +7851,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                 cs.half_regs = static_cast<uint32_t>(cmd.inline_args[3]);
+                 cs.branchstack = static_cast<uint32_t>(cmd.inline_args[4]);
+                 if (cs.constlen_vec4s > 512u || cs.full_regs > 63u ||
+-                    cs.half_regs > 63u || cs.branchstack > 63u) {
++                    cs.half_regs > 63u || cs.branchstack > NM_MAX_BRANCHSTACK_HW) {
+                     return NM_EMIT_ERR_INVALID_ARGUMENT;
+                 }
+                 cs.shader_token = shader_desc.token;
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index b62dcef..6465bf4 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -2712,7 +2712,7 @@ NmEmitStatus IbWriter::emit_compute_pipeline_state(const PersistentComputeState
+     // Enforce exact hardware bitfield limits so Mesa pack helpers never overflow/assert (#179.5).
+     if (state.shared_size_blocks > 31u || state.ntex > 255u || state.nsamp > 31u ||
+         state.nuav > 127u || state.constlen_vec4s > 512u || state.full_regs > 63u ||
+-        state.half_regs > 63u || state.branchstack > 63u) {
++        state.half_regs > 63u || state.branchstack > NM_MAX_BRANCHSTACK_HW) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+     if (state.pvtmem_size_per_item != 0u || state.pvtmem_total_size != 0u || state.pvtmem_va != 0ULL) {
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 846f918..00a1f81 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -2315,8 +2315,8 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
+         return NM_EMIT_ERR_INVALID_ALIGNMENT;
+     }
+     if (pl.vs_constlen_vec4s > 512u || pl.fs_constlen_vec4s > 512u ||
+-        pl.vs_full_regs > 63u || pl.vs_half_regs > 63u || pl.vs_branchstack > 63u ||
+-        pl.fs_full_regs > 63u || pl.fs_half_regs > 63u || pl.fs_branchstack > 63u ||
++        pl.vs_full_regs > 63u || pl.vs_half_regs > 63u || pl.vs_branchstack > NM_MAX_BRANCHSTACK_HW ||
++        pl.fs_full_regs > 63u || pl.fs_half_regs > 63u || pl.fs_branchstack > NM_MAX_BRANCHSTACK_HW ||
+         pl.ps_sysval_regs > 255u || pl.num_nonpos_var > 127u ||
+         pl.vpc_stride > 128u || pl.vs_out_count > 32u) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+@@ -3310,7 +3310,7 @@ NmEmitStatus emit_render_pipeline_state_binning_impl(
+         return NM_EMIT_ERR_INVALID_ALIGNMENT;
+     }
+     if (pl.vs_constlen_vec4s > 512u ||
+-        pl.vs_full_regs > 63u || pl.vs_half_regs > 63u || pl.vs_branchstack > 63u ||
++        pl.vs_full_regs > 63u || pl.vs_half_regs > 63u || pl.vs_branchstack > NM_MAX_BRANCHSTACK_HW ||
+         pl.vpc_stride > 128u || pl.vs_out_count > 32u) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index 1ea6563..6d8ab5a 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -936,6 +936,31 @@ void test_phase3_layer1_sysmem_3d_and_negatives(const char *rd_3d_path) {
+     pso.vs_vpc_dst[0] = 0x00000004u;
+     auto [pso_off, pso_sz] = push_pod(pso);
+ 
++    // ir3_shader_branchstack_hw() is align(MIN2(branchstack, max_branchstack = 64), 2) and BRANCHSTACK
++    // is a 7-bit field: a shader at the divergence cap reports exactly 64 and must be accepted (macOS
++    // WindowServer has such a fragment shader); anything above is not an ir3 value.
++    {
++        std::vector<uint32_t> chips{NM_ADRENO740_CHIP_ID, NM_ADRENO750_CHIP_ID};
++        for (const uint32_t chip : chips) {
++            for (const uint32_t bs : {64u, 65u}) {
++                for (const bool fs : {false, true}) {
++                    nm::pm4::IbLimits lim{8192, 64, 128, 16};
++                    lim.chip_id = chip;
++                    nm::pm4::IbWriter bw(lim);
++                    assert(bw.ensure_budget(2048, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++                    NmRenderPipelinePayload p = pso;
++                    (fs ? p.fs_branchstack : p.vs_branchstack) = bs;
++                    const NmEmitStatus bst = nm::pm4::emit_render_pipeline_state(bw, p);
++                    if ((bst == NM_EMIT_OK) != (bs == 64u)) {
++                        std::fprintf(stderr, "branchstack chip=0x%x %s=%u: status %d\n", chip, fs ? "fs" : "vs", bs,
++                                     static_cast<int>(bst));
++                        assert(false);
++                    }
++                }
++            }
++        }
++    }
++
+     NmViewportScissorPayload vp{};
+     vp.origin_x = 0.0f;
+     vp.origin_y = 0.0f;
+-- 
+2.39.2 (Apple Git-143)
+

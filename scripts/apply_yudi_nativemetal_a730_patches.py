@@ -67,6 +67,57 @@ def main() -> None:
         "if (chip_id != NM_AIR_CHIP_ADRENO_730 && chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750) {",
         "air_to_nir_cabi.cpp allow A730",
     )
+    patch_replace(
+        nm / "cpp/air-to-nir/src/air_to_nir_cabi.cpp",
+        "    } else if (chip_id == NM_AIR_CHIP_ADRENO_740 &&\n"
+        "               (!a740_early_preamble_enabled() || early_preamble_disabled())) {",
+        "    } else if ((chip_id == NM_AIR_CHIP_ADRENO_740 || chip_id == NM_AIR_CHIP_ADRENO_730) &&\n"
+        "               (!a740_early_preamble_enabled() || early_preamble_disabled())) {",
+        "air_to_nir_cabi.cpp A730 early_preamble guard",
+    )
+    patch_replace(
+        nm / "cpp/air-to-nir/src/air_to_nir_cabi.cpp",
+        "        (chip_id == NM_AIR_CHIP_ADRENO_750 ||\n"
+        "         (chip_id == NM_AIR_CHIP_ADRENO_740 && a740_preamble_consts_enabled()))) {",
+        "        (chip_id == NM_AIR_CHIP_ADRENO_750 ||\n"
+        "         ((chip_id == NM_AIR_CHIP_ADRENO_740 || chip_id == NM_AIR_CHIP_ADRENO_730) && a740_preamble_consts_enabled()))) {",
+        "air_to_nir_cabi.cpp A730 preamble_consts parity",
+    )
+
+    # 3b. Rust metal-plan layout.rs: exact A730 2 MiB GMEM usable budget (0x1F8000 = 2 MiB - 4*8 KiB CCU)
+    patch_replace(
+        nm / "rust/metal-plan/src/layout.rs",
+        "    ADRENO740_CHIP_ID, ADRENO740_LINEAR_ALIGN_BGRA8, ADRENO740_LINEAR_ALIGN_RGBA16F,\n"
+        "    ADRENO750_CHIP_ID, GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_WIDTH,",
+        "    ADRENO730_CHIP_ID, ADRENO740_CHIP_ID, ADRENO740_LINEAR_ALIGN_BGRA8, ADRENO740_LINEAR_ALIGN_RGBA16F,\n"
+        "    ADRENO750_CHIP_ID, GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_WIDTH,",
+        "rust/metal-plan/src/layout.rs import ADRENO730_CHIP_ID",
+    )
+    patch_replace(
+        nm / "rust/metal-plan/src/layout.rs",
+        "pub const ADRENO740_GMEM_USABLE_BYTES: u32 = 0x002F_4000; // 3 MiB - 48 KiB color CCU @ 0x2F4000\n"
+        "pub const ADRENO750_GMEM_USABLE_BYTES: u32 = 0x002A_C000; // 3 MiB - 6*48 KiB VPC attr buf - 48 KiB color CCU\n\n"
+        "#[inline]\n"
+        "pub const fn gmem_usable_bytes_for_chip(chip_id: u32) -> u32 {\n"
+        "    if chip_id == ADRENO750_CHIP_ID {\n"
+        "        ADRENO750_GMEM_USABLE_BYTES\n"
+        "    } else {\n"
+        "        ADRENO740_GMEM_USABLE_BYTES\n"
+        "    }\n"
+        "}",
+        "pub const ADRENO730_GMEM_USABLE_BYTES: u32 = 0x001F_8000; // 2 MiB - 4*8 KiB color CCU @ 0x1F8000\n"
+        "pub const ADRENO740_GMEM_USABLE_BYTES: u32 = 0x002F_4000; // 3 MiB - 48 KiB color CCU @ 0x2F4000\n"
+        "pub const ADRENO750_GMEM_USABLE_BYTES: u32 = 0x002A_C000; // 3 MiB - 6*48 KiB VPC attr buf - 48 KiB color CCU\n\n"
+        "#[inline]\n"
+        "pub const fn gmem_usable_bytes_for_chip(chip_id: u32) -> u32 {\n"
+        "    match chip_id {\n"
+        "        ADRENO730_CHIP_ID => ADRENO730_GMEM_USABLE_BYTES,\n"
+        "        ADRENO750_CHIP_ID => ADRENO750_GMEM_USABLE_BYTES,\n"
+        "        _ => ADRENO740_GMEM_USABLE_BYTES,\n"
+        "    }\n"
+        "}",
+        "rust/metal-plan/src/layout.rs A730 2 MiB GMEM usable bytes",
+    )
 
     # 4. compiler-shim: allow NM_ADRENO730_CHIP_ID
     patch_replace(
@@ -196,6 +247,119 @@ def main() -> None:
         "        .color_offset = writer.is_a730() ? NM_A730_SYSMEM_COLOR_CCU_OFFSET : 0x180000u,\n"
         "    );",
         "sysmem_3d.cpp A730 sysmem CCU color_offset 0x100000",
+    )
+
+    # 5b. emitter.cpp: enable all 10 A740 UBWC-UCHE coherent barriers & GMEM/SYSMEM policy paths for A730
+    emitter_path = nm / "cpp/pm4-a740/src/emitter.cpp"
+    for old_e, new_e, lbl in [
+        (
+            "    const bool a740_ubwc_uche_ok =\n"
+            "        (limits.chip_id == NM_ADRENO740_CHIP_ID) && !sDisableUbwcUcheCoherent;",
+            "    const bool a740_ubwc_uche_ok =\n"
+            "        (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) && !sDisableUbwcUcheCoherent;",
+            "emitter.cpp a740_ubwc_uche_ok A730 parity",
+        ),
+        (
+            "                        const bool a740_prefer_sysmem_1x =\n"
+            "                            (limits.chip_id == NM_ADRENO740_CHIP_ID) &&",
+            "                        const bool a740_prefer_sysmem_1x =\n"
+            "                            (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
+            "emitter.cpp a740_prefer_sysmem_1x A730 parity",
+        ),
+        (
+            "                                const bool a740_gmem_clear_ubwc =\n"
+            "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID) &&",
+            "                                const bool a740_gmem_clear_ubwc =\n"
+            "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
+            "emitter.cpp a740_gmem_clear_ubwc A730 parity",
+        ),
+        (
+            "                                const bool a740_high_tile_color_early =\n"
+            "                                    limits.chip_id == NM_ADRENO740_CHIP_ID &&",
+            "                                const bool a740_high_tile_color_early =\n"
+            "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
+            "emitter.cpp a740_high_tile_color_early A730 parity",
+        ),
+        (
+            "                                const bool a740_zero_draw_linear_multi_tile =\n"
+            "                                    limits.chip_id == NM_ADRENO740_CHIP_ID && !sDisableZeroDrawSysmem &&",
+            "                                const bool a740_zero_draw_linear_multi_tile =\n"
+            "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) && !sDisableZeroDrawSysmem &&",
+            "emitter.cpp a740_zero_draw_linear_multi_tile A730 parity",
+        ),
+        (
+            "                                const bool a740_3d_sysmem_1x =\n"
+            "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID) &&",
+            "                                const bool a740_3d_sysmem_1x =\n"
+            "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
+            "emitter.cpp a740_3d_sysmem_1x A730 parity",
+        ),
+        (
+            "                            if (limits.chip_id == NM_ADRENO740_CHIP_ID &&\n"
+            "                                a740_prefer_sysmem_1x_active(limits.lrz_tracker != nullptr) &&",
+            "                            if ((limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&\n"
+            "                                a740_prefer_sysmem_1x_active(limits.lrz_tracker != nullptr) &&",
+            "emitter.cpp fb_persistent_1x_ok A730 parity",
+        ),
+        (
+            "                        if (limits.chip_id == NM_ADRENO740_CHIP_ID &&\n"
+            "                            a740_gmem_clear_ubwc_enabled() &&",
+            "                        if ((limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&\n"
+            "                            a740_gmem_clear_ubwc_enabled() &&",
+            "emitter.cpp post_a740_gmem_clear_ubwc A730 parity",
+        ),
+        (
+            "                        const bool a740_linear_mrt_ls_demote =\n"
+            "                            limits.chip_id == NM_ADRENO740_CHIP_ID &&",
+            "                        const bool a740_linear_mrt_ls_demote =\n"
+            "                            (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
+            "emitter.cpp a740_linear_mrt_ls_demote A730 parity",
+        ),
+        (
+            "                        const bool a740_high_tile_color_demote =\n"
+            "                            limits.chip_id == NM_ADRENO740_CHIP_ID &&",
+            "                        const bool a740_high_tile_color_demote =\n"
+            "                            (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
+            "emitter.cpp a740_high_tile_color_demote A730 parity",
+        ),
+    ]:
+        patch_replace(emitter_path, old_e, new_e, lbl)
+
+    # 5c. NativeAdrenoMetalV2.mm: report accurate Qualcomm Adreno 730 device & product name
+    objc_mm = nm / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm"
+    patch_replace(
+        objc_mm,
+        "- (NSString *)name {\n"
+        "    NMV2DeviceState *st = nm_v2_state(self);\n"
+        "    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)\n"
+        "        ? @\"Qualcomm Adreno 750 (NativeMetal V2)\"\n"
+        "        : @\"Qualcomm Adreno 740 (NativeMetal V2)\";\n"
+        "}",
+        "- (NSString *)name {\n"
+        "    NMV2DeviceState *st = nm_v2_state(self);\n"
+        "    if (st && st->_devInfo.chip_id == NM_ADRENO730_CHIP_ID) return @\"Qualcomm Adreno 730 (NativeMetal V2)\";\n"
+        "    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)\n"
+        "        ? @\"Qualcomm Adreno 750 (NativeMetal V2)\"\n"
+        "        : @\"Qualcomm Adreno 740 (NativeMetal V2)\";\n"
+        "}",
+        "NativeAdrenoMetalV2.mm A730 device name",
+    )
+    patch_replace(
+        objc_mm,
+        "- (NSString *)productName {\n"
+        "    NMV2DeviceState *st = nm_v2_state(self);\n"
+        "    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)\n"
+        "        ? @\"Qualcomm Adreno 750\"\n"
+        "        : @\"Qualcomm Adreno 740\";\n"
+        "}",
+        "- (NSString *)productName {\n"
+        "    NMV2DeviceState *st = nm_v2_state(self);\n"
+        "    if (st && st->_devInfo.chip_id == NM_ADRENO730_CHIP_ID) return @\"Qualcomm Adreno 730\";\n"
+        "    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)\n"
+        "        ? @\"Qualcomm Adreno 750\"\n"
+        "        : @\"Qualcomm Adreno 740\";\n"
+        "}",
+        "NativeAdrenoMetalV2.mm A730 productName",
     )
 
     # 6. Register yudi A730 Mesa ir3 errata patch (QCTDD07824087) if running in full CI workspace

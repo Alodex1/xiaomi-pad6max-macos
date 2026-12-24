@@ -1,0 +1,36 @@
+From ef886a441707e71b6b35a7d59903720b67729938 Mon Sep 17 00:00:00 2001
+From: huanmeng <73157362+zus12873@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 21:39:44 +0800
+Subject: [PATCH] fix(objc): copy _uboSpec* and _binningVariant* ivars in
+ nm_v2_clone_compiled_function
+
+---
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 835c212..80db348 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -21927,12 +21927,18 @@ - (void)setDepthStencilStates:(const id<MTLDepthStencilState> __nullable [__nonn
+     fn->_idivUboCount = src->_idivUboCount;
+     memcpy(fn->_idivUboSlots, src->_idivUboSlots, sizeof(fn->_idivUboSlots));
+     memcpy(fn->_idivUboOffsets, src->_idivUboOffsets, sizeof(fn->_idivUboOffsets));
++    fn->_uboSpecCount = src->_uboSpecCount;
++    memcpy(fn->_uboSpecSlots, src->_uboSpecSlots, sizeof(fn->_uboSpecSlots));
++    memcpy(fn->_uboSpecOffsets, src->_uboSpecOffsets, sizeof(fn->_uboSpecOffsets));
++    memcpy(fn->_uboSpecValues, src->_uboSpecValues, sizeof(fn->_uboSpecValues));
+ #if NM_V2_HAS_AIR_COMPILER
+     if (src->_hasAirCompiled) {
+         fn->_airCompiled = src->_airCompiled;
+         fn->_hasAirCompiled = YES;
+         fn->_airCompiledOwner = src->_airCompiledOwner ?: src;
+     }
++    fn->_binningVariant = src->_binningVariant;
++    fn->_binningVariantAttempted = src->_binningVariantAttempted;
+ #endif
+     return fn;
+ }
+-- 
+2.39.2 (Apple Git-143)
+

@@ -250,13 +250,37 @@ jobs:
           git -C yudi-port-lab checkout --force "${GITHUB_SHA}"
           git -C yudi-port-lab clean -fdx
 
-          # Ensure NativeMetal submodule is checked out, then reset cleanly before patching
+          # Ensure NativeMetal submodule is checked out at 349bfcf (latest upstream main w/ #111+#114+#115),
+          # apply curated V6 upstream PR patches (#117/#118/#110/#108/#100/#92/#86/#98), then A730 parity patches.
           git -C UniXNU checkout -- scripts/data/adreno-compiler-inputs.json || true
           rm -f UniXNU/patches/mesa/yudi-a730-errata.patch
           git -C UniXNU submodule update --init --recursive -- drivers/NativeMetal
           git -C UniXNU/drivers/NativeMetal reset --hard HEAD
           git -C UniXNU/drivers/NativeMetal clean -fd
-          echo "NativeMetal HEAD: $(git -C UniXNU/drivers/NativeMetal log --oneline -n 1)"
+          NM_SHA="349bfcfeed21fd55cd4c430c852b0ff76539a725"
+          if [ "$(git -C UniXNU/drivers/NativeMetal rev-parse HEAD)" != "$NM_SHA" ]; then
+            NM_FETCH_OK=0
+            for gp in "https://ghfast.top/https://github.com/" "https://kkgithub.com/" "https://hk.gh-proxy.com/https://github.com/" "https://ghproxy.net/https://github.com/" "https://github.com/"; do
+              for k in $(git config --global --get-regexp '^url\..*\.insteadof$' 2>/dev/null | awk '{print $1}' | sort -u); do
+                git config --global --unset-all "$k" 2>/dev/null || true
+              done
+              if [ "$gp" != "https://github.com/" ]; then
+                git config --global "url.${gp}.insteadOf" "https://github.com/"
+              fi
+              if git -C UniXNU/drivers/NativeMetal fetch --depth=20 origin main && git -C UniXNU/drivers/NativeMetal checkout --force "$NM_SHA"; then
+                NM_FETCH_OK=1
+                echo "Updated NativeMetal to $NM_SHA via $gp"
+                break
+              fi
+              sleep 2
+            done
+            [ "$NM_FETCH_OK" -eq 1 ] || { echo "ERROR: failed to fetch NativeMetal $NM_SHA"; exit 1; }
+          fi
+          for pf in yudi-port-lab/patches/nativemetal-v6/*.patch; do
+            echo "Applying $(basename "$pf")..."
+            git -C UniXNU/drivers/NativeMetal apply --3way "$WS_ROOT/$pf"
+          done
+          echo "NativeMetal HEAD + V6 patches: $(git -C UniXNU/drivers/NativeMetal log --oneline -n 1)"
 
           python3 yudi-port-lab/scripts/apply_yudi_nativemetal_a730_patches.py
 
