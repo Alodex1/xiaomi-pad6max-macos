@@ -203,7 +203,10 @@ GPU_POWER_PROBE_REPLS: list[tuple[str, str]] = [
     ),
     (
         "void setRow(unsigned slot, const char *text) {\n",
-        "void setRow(unsigned slot, const char *text) {\n    if (bootArg(\"gpu-log\", 0) != 0) IOLog(\"[YUDI-GPU r%u] %s\\n\", slot, text);\n",
+        "void setRow(unsigned slot, const char *text) {\n"
+        "    static int yGpuLog = -1;\n"
+        "    if (yGpuLog < 0) { uint32_t v = 0; yGpuLog = (PE_parse_boot_argn(\"gpu-log\", &v, sizeof(v)) && v != 0) ? 1 : 0; }\n"
+        "    if (yGpuLog) IOLog(\"[YUDI-GPU r%u] %s\\n\", slot, text);\n",
     ),
     (
         "    IOSleep(10000);\n    native_gpu_power_stage = 1;",
