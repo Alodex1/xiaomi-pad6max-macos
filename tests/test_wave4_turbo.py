@@ -74,8 +74,13 @@ class TestWave4Turbo(unittest.TestCase):
 
     def test_watchdog_policy_wave4_buffers_and_safety(self) -> None:
         src = (ROOT / "package" / "BootWatchdogPolicy.c").read_text(encoding="utf-8")
-        self.assertIn("static char policy[16384]", src)
-        self.assertIn("static char agent_jobs[4096],launchd_text[65536];", src)
+        self.assertIn("POLICY_BUF_CAP = 16384u", src)
+        self.assertIn("AGENT_JOBS_CAP = 4096u", src)
+        self.assertIn("LAUNCHD_TEXT_CAP = 65536u", src)
+        self.assertIn("kalloc_data(", src)
+        self.assertIn("kfree_data(", src)
+        self.assertNotIn("static char policy[", src)
+        self.assertNotIn("static char agent_jobs[", src)
         self.assertIn("*c=='_'", src)
 
         # Verify builtin Wave 4 GPU + CPU turbo knobs

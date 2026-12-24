@@ -75,7 +75,7 @@ int main(void) {{
         self.assertIn("sheng_launchd_open_view", txt)
         # Critical daily-use services must NEVER appear in macos_disabled_jobs / macos_disabled_agents
         start = txt.index("macos_disabled_jobs")
-        end = txt.index("static char policy[", start)
+        end = txt.index("enum { POLICY_BUF_CAP", start)
         disabled_block = "\n".join(
             ln for ln in txt[start:end].splitlines() if not ln.lstrip().startswith("//")
         )

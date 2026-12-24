@@ -7,6 +7,7 @@
 #include <sys/sysproto.h>
 #include <sys/fcntl.h>
 #include <sys/stat.h>
+#include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
 #include "LaunchdJobLists.h"
 
@@ -141,7 +142,8 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.ap.adprivacyd,com.apple.ap.promotedcontentd,"
  "com.apple.rtcreportingd,com.apple.ReportMemoryException";
 #endif
-static char policy[16384],jobs[1024],enable_jobs[256];
+enum { POLICY_BUF_CAP = 16384u, AGENT_JOBS_CAP = 4096u, LAUNCHD_TEXT_CAP = 65536u };
+static char jobs[1024],enable_jobs[256];
 volatile int sheng_watchdog_policy_status=-1;
 
 // setup=1 or data-reset=2 (the install entry's "show Hello" choice): remove Setup's completion flags once, so this boot shows the Hello page.
@@ -162,18 +164,18 @@ static int sheng_boot_setup_reset(proc_t p,uint64_t scratch) {
 }
 
 // Append one label with its launchd disabled state and advance past the comma.
-static int append_job_state(const char **cursor,int disabled) {
+static int append_job_state(char *policy,size_t cap,const char **cursor,int disabled) {
  const char *c=*cursor,*e=c;while(*e && *e!=',')++e;
  if(e>c) {
-  if(strlcat(policy,"<key>",sizeof(policy))>=sizeof(policy))return EINVAL;
-  size_t at=strlen(policy);if(at+(size_t)(e-c)+1>=sizeof(policy))return EINVAL;
+  if(strlcat(policy,"<key>",cap)>=cap)return EINVAL;
+  size_t at=strlen(policy);if(at+(size_t)(e-c)+1>=cap)return EINVAL;
   memcpy(policy+at,c,(size_t)(e-c));policy[at+(size_t)(e-c)]=0;
-  if(strlcat(policy,disabled?"</key><true/>":"</key><false/>",sizeof(policy))>=sizeof(policy))return EINVAL;
+  if(strlcat(policy,disabled?"</key><true/>":"</key><false/>",cap)>=cap)return EINVAL;
  }
  *cursor=*e?e+1:e;return 0;
 }
 
-static int append_job(const char **cursor) {return append_job_state(cursor,1);}
+static int append_job(char *policy,size_t cap,const char **cursor) {return append_job_state(policy,cap,cursor,1);}
 
 static int job_in_list(const char *list,const char *start,size_t len) {
  for(const char *p=list;*p;) {
@@ -228,7 +230,6 @@ static int policy_write_file(proc_t p,uint64_t scratch,const char *path,const ch
 // disable-jobs, macos_disabled_jobs, macos_disabled_agents and disable-agents added; every other process keeps Apple's list and SIP stays on.
 static const char launchd_list[] __attribute__((section("__DATA_CONST,__const"))) = "/System/Library/Sandbox/com.apple.xpc.launchd.rootless.plist";
 static const char launchd_view[] __attribute__((section("__DATA_CONST,__const"))) = "/private/var/db/com.apple.xpc.launchd/removable.plist";
-static char agent_jobs[4096],launchd_text[65536];
 static int launchd_view_pending;
 volatile int sheng_launchd_view_status=-1,sheng_launchd_view_served,sheng_launchd_view_labels,sheng_launchd_user_files;
 
@@ -253,18 +254,18 @@ static int policy_read_file(proc_t p,uint64_t scratch,const char *path,char *tex
  return !error && strlen(text)!=length?EINVAL:error;
 }
 
-static void launchd_user_lists(proc_t p,uint64_t scratch) {
+static void launchd_user_lists(proc_t p,uint64_t scratch,const char *agent_jobs,char *launchd_text,size_t launchd_cap) {
  for(unsigned uid=501;uid<=516;++uid) {
   char path[80];
   snprintf(path,sizeof(path),"/private/var/db/com.apple.xpc.launchd/disabled.%u.plist",uid);
-  int error=policy_read_file(p,scratch,path,launchd_text,sizeof(launchd_text));
+  int error=policy_read_file(p,scratch,path,launchd_text,launchd_cap);
   if(error==ENOENT) {
    if(uid!=501)continue;
-   strlcpy(launchd_text,policy_head,sizeof(launchd_text));
-   strlcat(launchd_text,policy_tail,sizeof(launchd_text));
+   strlcpy(launchd_text,policy_head,launchd_cap);
+   strlcat(launchd_text,policy_tail,launchd_cap);
    error=0;
   }
-  const int added=error?-1:launchd_job_list_add(launchd_text,sizeof(launchd_text),NULL,agent_jobs);
+  const int added=error?-1:launchd_job_list_add(launchd_text,launchd_cap,NULL,agent_jobs);
   if(added>0)error=policy_write_file(p,scratch,path,launchd_text,0644);
   if(!error && added>=0)++sheng_launchd_user_files;
   printf("sheng launchd list: uid %u added %d error %d\n",uid,added,error);
@@ -279,6 +280,14 @@ static void launchd_lists_prepare(proc_t p,uint64_t scratch) {
  sheng_launchd_view_labels=sheng_launchd_user_files=0;
  PE_parse_boot_argn("launchd-removable",&wanted,sizeof(wanted));
  if(!wanted)return;
+ char *agent_jobs=kalloc_data(AGENT_JOBS_CAP,Z_WAITOK|Z_ZERO);
+ char *launchd_text=kalloc_data(LAUNCHD_TEXT_CAP,Z_WAITOK|Z_ZERO);
+ if(!agent_jobs || !launchd_text) {
+  if(agent_jobs)kfree_data(agent_jobs,AGENT_JOBS_CAP);
+  if(launchd_text)kfree_data(launchd_text,LAUNCHD_TEXT_CAP);
+  sheng_launchd_view_status=ENOMEM;
+  return;
+ }
  if(!PE_parse_boot_argn("disable-agents",extra_agents,sizeof(extra_agents)))extra_agents[0]=0;
  extra_agents[sizeof(extra_agents)-1]=0;
  agent_jobs[0]=0;
@@ -286,26 +295,29 @@ static void launchd_lists_prepare(proc_t p,uint64_t scratch) {
   // Explicit opt-out of built-in user bloat agent disables.
   extra_agents[0]=0;
  } else {
-  strlcpy(agent_jobs,macos_disabled_agents,sizeof(agent_jobs));
+  strlcpy(agent_jobs,macos_disabled_agents,AGENT_JOBS_CAP);
   if(extra_agents[0]) {
-   if(agent_jobs[0])strlcat(agent_jobs,",",sizeof(agent_jobs));
-   strlcat(agent_jobs,extra_agents,sizeof(agent_jobs));
+   if(agent_jobs[0])strlcat(agent_jobs,",",AGENT_JOBS_CAP);
+   strlcat(agent_jobs,extra_agents,AGENT_JOBS_CAP);
   }
  }
- error=labels_valid(agent_jobs)?policy_read_file(p,scratch,launchd_list,launchd_text,sizeof(launchd_text)):EINVAL;
+ error=labels_valid(agent_jobs)?policy_read_file(p,scratch,launchd_list,launchd_text,LAUNCHD_TEXT_CAP):EINVAL;
  const char *const lists[]={macos_disabled_jobs,jobs,agent_jobs};
  for(unsigned i=0;!error && i<sizeof(lists)/sizeof(lists[0]);++i) {
-  const int more=launchd_job_list_add(launchd_text,sizeof(launchd_text),"<key>RemovableServices</key>",lists[i]);
+  const int more=launchd_job_list_add(launchd_text,LAUNCHD_TEXT_CAP,"<key>RemovableServices</key>",lists[i]);
   if(more<0)error=more==-1?EINVAL:EFBIG;
   added+=more;
  }
  if(!error)error=policy_write_file(p,scratch,launchd_view,launchd_text,0600);
  sheng_launchd_view_status=error;
  printf("sheng launchd list: view %d, %d labels added\n",error,added);
- if(error)return;
- sheng_launchd_view_labels=added;
- if(agent_jobs[0])launchd_user_lists(p,scratch);
- __atomic_store_n(&launchd_view_pending,1,__ATOMIC_RELEASE);
+ if(!error) {
+  sheng_launchd_view_labels=added;
+  if(agent_jobs[0])launchd_user_lists(p,scratch,agent_jobs,launchd_text,LAUNCHD_TEXT_CAP);
+  __atomic_store_n(&launchd_view_pending,1,__ATOMIC_RELEASE);
+ }
+ kfree_data(launchd_text,LAUNCHD_TEXT_CAP);
+ kfree_data(agent_jobs,AGENT_JOBS_CAP);
 }
 
 // The path to open in place of launchd_list, or NULL. Given once, at launchd's start: root could change the file later in the boot.
@@ -345,27 +357,29 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  const int has_macos_defaults=0;
 #endif
  if(!enabled && !jobs[0] && !enable_jobs[0] && !lite && !has_macos_defaults)return 0;
- policy[0]=0;if(strlcat(policy,policy_head,sizeof(policy))>=sizeof(policy))return EINVAL;
- if(enabled && strlcat(policy,policy_watchdogd,sizeof(policy))>=sizeof(policy))return EINVAL;
- if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(&c)))return error;}
+ char *policy=kalloc_data(POLICY_BUF_CAP,Z_WAITOK|Z_ZERO);
+ if(!policy){sheng_watchdog_policy_status=ENOMEM;return ENOMEM;}
+ policy[0]=0;if(strlcat(policy,policy_head,POLICY_BUF_CAP)>=POLICY_BUF_CAP){error=EINVAL;goto done;}
+ if(enabled && strlcat(policy,policy_watchdogd,POLICY_BUF_CAP)>=POLICY_BUF_CAP){error=EINVAL;goto done;}
+ if(lite)for(const char *c=lite_jobs;*c;) {if((error=append_job(policy,POLICY_BUF_CAP,&c)))goto done;}
  if(lite==2) {
   const char *icon_agent="com.apple.iconservices.iconservicesagent";
-  if((error=append_job(&icon_agent)))return error;
+  if((error=append_job(policy,POLICY_BUF_CAP,&icon_agent)))goto done;
  }
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
  for(const char *c=macos_disabled_jobs;*c;) {
   const char *e=c;while(*e && *e!=',')++e;
   if(e>c && (job_in_list(jobs,c,(size_t)(e-c)) || job_in_list(enable_jobs,c,(size_t)(e-c)))) {c=*e?e+1:e;continue;}
-  if((error=append_job(&c)))return error;
+  if((error=append_job(policy,POLICY_BUF_CAP,&c)))goto done;
  }
 #endif
  for(const char *c=jobs;*c;) {
   const char *e=c;while(*e && *e!=',')++e;
   if(e>c && job_in_list(enable_jobs,c,(size_t)(e-c))) {c=*e?e+1:e;continue;}
-  if((error=append_job(&c)))return error;
+  if((error=append_job(policy,POLICY_BUF_CAP,&c)))goto done;
  }
- for(const char *c=enable_jobs;*c;) {if((error=append_job_state(&c,0)))return error;}
- if(strlcat(policy,policy_tail,sizeof(policy))>=sizeof(policy))return EINVAL;
+ for(const char *c=enable_jobs;*c;) {if((error=append_job_state(policy,POLICY_BUF_CAP,&c,0)))goto done;}
+ if(strlcat(policy,policy_tail,POLICY_BUF_CAP)>=POLICY_BUF_CAP){error=EINVAL;goto done;}
  const char *directory="/private/var/db/com.apple.xpc.launchd";
  const char *path="/private/var/db/com.apple.xpc.launchd/disabled.plist";
  if((error=copyout(directory,scratch,strlen(directory)+1)))goto done;
@@ -374,6 +388,7 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(error && error!=EEXIST)goto done;
  error=policy_write_file(p,scratch,path,policy,0644);
  done:
+ kfree_data(policy,POLICY_BUF_CAP);
  // A real empty migration marker selects the qualified modern override loader.
  if(!error) {
   const char *marker="/private/var/db/com.apple.xpc.launchd/disabled.migrated";
