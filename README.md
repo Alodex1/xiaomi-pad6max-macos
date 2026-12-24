@@ -6,7 +6,7 @@
   <a href="#赞赏支持"><img alt="Sponsor" src="https://img.shields.io/badge/sponsor-WeChat-07C160?logo=wechat&logoColor=white"></a>
 </p>
 
-# xiaomi-pad6max-macos (`v0.0.6`)
+# xiaomi-pad6max-macos (`v0.0.7`)
 
 **Xiaomi Pad 6 Max 14（`yudi` / Qualcomm SM8475 / Snapdragon 8+ Gen 1 / 12 GiB LPDDR5）裸机运行 macOS 27.3（`26C5035r`，XNU `12377.121.6`）的开源硬件移植工程。**
 
@@ -16,13 +16,13 @@
   <img src="docs/assets/yudi_stage450_desktop.jpg" alt="Xiaomi Pad 6 Max 14 running bare-metal macOS 27.3 (Stage-4.50)" width="780">
 </p>
 
-**最新实机里程碑（`v0.0.6` / `Stage-5.3`）：**
-- **46 秒极速进桌面 + `NativeMetal V3`（`7b8620c`）+ `Snapdragon 8+ Gen 1` / `Adreno 730` 原生识别**：追平上游 `UniXNU` 最新主线，实机稳定运行 `H226 R1 I0 F0` 零 GPU 故障，`system_profiler` 原生展示 `Snapdragon 8+ Gen 1`、`Adreno 730 (4 Cores, Metal: Supported)` 与 `WCN6855`；空闲系统负载回落至 **`1.27–1.67`**，`PerfPowerServices` 后台 CPU 占用从 `97.2%` 降至 **`0.1%`**。
-- **Wi-Fi 吞吐暴涨 64×（`127.8 Mbps` RX / `104.0 Mbps` TX，0 DMA 失败）**：彻底根治 QCA6490 占位 MAC 错配导致 DHCP 失败的根因（对齐 `wlan_mac.bin` 与 `en0`）、新增 **802.11n/ac 64-MPDU `ADDBA`/`DELBA` 聚合**、**256 槽 O(1) DMA 热缓冲池**、移除逐帧 `rx_flush()` 实现 46 帧合批，32K 锁定 DMA 池实测 `dma-alloc 50,485 failed 0`。
-- **全子系统开机自动就绪（零手动命令）**：内置 `gop-timed-present=1 adsp=2 battery=1 audio=5 audio-smmu=1`——开机自动拉起 Hexagon ADSP（**`139–140 ms` `StReady`**）、PMIC GLINK 电池（`pmset -g batt` `100% / 4425 mV / cyc=129`）、**8× `CS35L43` 扬声器 + 4× DMIC + CoreAudio `ShengAudioService`**（`afplay` 实测 `wr=657/657 amps=0xff pll=0xff err=0x00 svc=1`）。
-- **SM8475 平台深度休眠（`ShengSleep`）实机注册**：适配 SM8475 霍尔合盖 `GPIO 10`（`INTID 240`）+ 电源键 SPMI（`INTID 513`），严格跳过 SM8475 两组安全保留引脚（`28..31` & `36..39`），实机验证 `sleep st=2 rc=0`；`pmset displaysleepnow` 息屏唤醒后触控（`st=4/4 err=0`）与 120 Hz 零拷贝（`cp=0 fb=0 slow=0`）100% 恢复。
-- **自托管 M1 Pro 增量 CI（`1 分 41 秒` 编完 XNU）+ 自动化安全发布流水线**：新增 `build-yudi-selfhosted.yml` 与 `deploy_yudi_kernel.py`（含 `LC_ALL=C` 时间戳修复、三道防变砖门禁与失败自动回滚）、**37 项** 主机 C+Python 自动化测试。
-- **WCN6855 蓝牙（`QcaBluetooth`，opt-in）& SLPI 传感器探测**：已完成 SM8475 `hsuart0@0x894000`（QUP2 SE5, `INTID 619`, `SID 0x483`, 动态 EL1 SMMU `< 28` bank）编译打包与 Port 0 `bt start` 安全入口；实机 `slpi check` 确认 `modem_a` 存在 `image/slpi.mdt`（5,244 B）与 `image/slpi.b00`（820 B），为光感/重力传感器奠定基础。
+**最新实机里程碑（`v0.0.7` / `Stage-5.6`）：**
+- **WCN6855 完整原生蓝牙实机点亮（`bluetooth=1`）**：SM8475 `hsuart0@0x894000`（QUP2 SE5, `INTID 619`, `SID 0x483`, 动态 EL1 SMMU `bank=22`）+ 3.2 Mbps HCI 通信，`system_profiler SPBluetoothDataType` 原生识别 **`State: On`、`Address: 7E:F6:BA:D9:5A:78`、`Firmware Version: v24193 c0`**，支持 HFP / AVRCP / A2DP / HID / LEA / GATT。
+- **SM8475 SLPI 传感器协处理器 + 实时环境光 & 重力感应实机跑通（`slpi=1`）**：自研 `YudiSlpi.h` + `YudiSlpiFastrpc.h`（低 4G DXE 堆 + SMMU `bank=74`, 2,231 次 `apps_std` FastRPC `rv=0x0`）+ Linux `af_qrtr.c` 精确 `RESUME_TX` 流控修复，**`130 ms` 拉起 SLPI**，实机持续输出 **ams TCS3701 环境光（lux）** 与 **Bosch BMI3x0 三轴加速度计（`n=5,859+` 连续流式、横屏原生坐标系 `0°/90°/180°/270°`）**，通过 `ArmDTPlatform` IORegistry 联动 **`YudiStats v3.4`** 实现真实硬件自动旋转与自动亮度。
+- **41 秒极速进桌面 + `NativeMetal V3`（`7b8620c`）+ 全局 120 Hz 零拷贝直出**：`system_profiler` 原生识别 `Snapdragon 8+ Gen 1`、`Adreno 730 (4 Cores, Metal: Supported)`；`dpu st=3 fr=120/1001016us per=8307us (120Hz)`；`PerfPowerServices` 后台 CPU 从 `97.2%` 降至 `0.1%`，`YudiStats v3.4` 空闲 CPU `0.0%–0.4%`。
+- **Wi-Fi 吞吐暴涨 64×（`127.8 Mbps` RX / `104.0 Mbps` TX，0 DMA 失败）**：彻底根治 QCA6490 占位 MAC 错配导致 DHCP 失败的根因、新增 **802.11n/ac 64-MPDU `ADDBA`/`DELBA` 聚合**、**256 槽 O(1) DMA 热缓冲池**、46 帧 RX 合批，32K 锁定 DMA 池实测 `dma-alloc 50,485 failed 0`。
+- **全子系统开机自动就绪 + SM8475 深度休眠（`ShengSleep`）**：开机全自动拉起 Hexagon ADSP（`140 ms`）、PMIC GLINK 电池、**8× `CS35L43` 扬声器 + 4× DMIC + CoreAudio** 与 `ShengSleep`（`GPIO 10` 合盖 + `INTID 513` 电源键，`sleep st=2 rc=0`）。
+- **自托管 M1 Pro 增量 CI（`1m 50s – 3m 09s` 编完 XNU）+ 38 项自动化测试**：三道防变砖门禁与失败自动回滚流水线（`deploy_yudi_kernel.py`）。
 
 ---
 
@@ -46,7 +46,8 @@
 | **触摸屏（Novatek NT36532）** | 实机验证 | QUP0 SE4 SPI4 `28800×18000` 1:1 精准映射；`Stage-4.51` 已实现 **`panel recover` 后自动重下 TDDI 触控固件**（实机 `[YUDI-TOUCH] recover rc=0`, `st=4/4`） |
 | **磁吸键盘 & 触控板（Nanosic 803）** | 实机验证 / 优化中 | 键盘 0 丢键、30 s 背光休眠、磁吸合盖休眠已实测；Apple 原生 `Magic Trackpad 2` 多指握手已过（`mt start` 交互调优中） |
 | **视频硬解（VideoToolbox / Iris2）** | 实机验证 / 优化中 | SM8475 `vpu20_4v` + Pixel SMMU SID **`0x2187`** 实机 `StReady (ready=1)`；纯软解 4K H.264 实测 `26.7 FPS`，硬解管线全自动拉起与 4K 压测对比优化中 |
-| **蓝牙（WCN6855）& SLPI 传感器** | 适配中（opt-in） | SM8475 `QcaBluetooth`（`hsuart0@0x894000`, `INTID 619`, `SID 0x483`, Port 0 `bt start`）已编译过检；实机 `slpi check` 确认 `modem_a` 存在 `image/slpi.mdt`（5,244 B），待实机联调 |
+| **蓝牙（WCN6855）** | 实机验证 | SM8475 `hsuart0@0x894000`（QUP2 SE5, `INTID 619`, `SID 0x483`, 动态 EL1 SMMU `bank=22`）+ 3.2 Mbps HCI；`system_profiler` 原生识别 **`State: On`、`7E:F6:BA:D9:5A:78`、`v24193 c0`** |
+| **SLPI 传感器（光感 ALS + 重力）** | 实机验证 | Hexagon SLPI（PAS 12, `130 ms` `READY`）+ FastRPC `apps_std`（2,231 次调用 `rv=0x0`）+ Linux 精确 `RESUME_TX`；实机连续输出 **ams TCS3701 环境光（lux）** 与 **BMI3x0 三轴加速度计**，联动 `YudiStats v3.4` 实现硬件自动旋转与自动亮度 |
 
 ---
 
