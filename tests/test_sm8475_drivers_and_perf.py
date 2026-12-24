@@ -455,6 +455,137 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("pmap_valid_page((ppnum_t)(pa >> PAGE_SHIFT))", wifi)
         self.assertNotIn("pa >> 12", wifi)
 
+    def test_wave1_wifi_rx_throughput_and_cache_sync_fixes(self) -> None:
+        ath = (REPO / "scripts/build-yudi-ath11k.py").read_text(encoding="utf-8")
+        # Mandatory WMM IE in AssocReq + SM_PS disabled + 2x2 rx_chains + 64-frame A-MPDU + QoS notify + status rate
+        self.assertIn("0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00", ath)
+        self.assertIn("IEEE80211_HT_CAP_SM_PS_SHIFT", ath)
+        self.assertIn("ctx->rx_chains_static = 2; ctx->rx_chains_dynamic = 2;", ath)
+        self.assertIn("sta->max_rx_aggregation_subframes = 64;", ath)
+        self.assertIn("g_vif->bss_conf.qos = true;", ath)
+        self.assertIn("BSS_CHANGED_QOS", ath)
+        self.assertIn("st->phy_mode = NW_PHY_11AC;", ath)
+
+        pong = (REPO / "drivers/YudiAth11k/PongAth11k.c").read_text(encoding="utf-8")
+        self.assertIn("nw_wifi_buffer_pool_configure(12u * 1024u * 1024u);", pong)
+        self.assertIn("nw_wifi_buffer_stats_get(&bs);", pong)
+
+        wifi = (REPO / "package/YudiWifiPlatform.cpp").read_text(encoding="utf-8")
+        self.assertIn("if (burst < 255u)", wifi)
+        self.assertIn("warm ? 50u : 1000u", wifi)
+
+        patcher = (REPO / "scripts/patch_unixnu_sm8475.py").read_text(encoding="utf-8")
+        self.assertIn("patch_outside_window_cache_sync", patcher)
+        self.assertIn("isphysmem(paddr) || pmap_valid_page(pp)", patcher)
+
+    def test_wave1_native_trackpad_mt_compact_v7_c(self) -> None:
+        cover = (REPO / "package/YudiKeyboardCover.cpp").read_text(encoding="utf-8")
+        self.assertIn("class ShengTrackpadCover : public IOHIDDevice", cover)
+        self.assertIn('OSString::withCString("FIFO")', cover)
+        self.assertIn('setProperty("Built-In", true)', cover)
+        self.assertIn("yudi_mt_report(&mt, bytes, now, &batch)", cover)
+        # Verify yudi physical surface 9520 x 6350 hmm in Feature Report 0xD9
+        self.assertIn("0x30, 0x25, 0x00, 0x00", cover)
+        self.assertIn("0xce, 0x18, 0x00, 0x00", cover)
+
+        bld = (REPO / "scripts/build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
+        self.assertIn("YudiTrackpadMtFrame.c", bld)
+        self.assertIn("YudiTrackpadMtFrame.o", bld)
+        self.assertIn("YudiKeyboardCover.cpp", bld)
+
+        # Compile and run real C unit test against YudiTrackpadMtFrame.c + minimal Wn8030 constants stub
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            (tdp / "Wn8030.h").write_text(
+                "#ifndef WN8030_H\n#define WN8030_H\n"
+                "#define WN8030_TOUCHPAD_ID 0x19u\n"
+                "#define WN8030_TOUCHPAD_REPORT 21u\n"
+                "#define WN8030_TOUCHPAD_FINGERS 3u\n"
+                "#define WN8030_TOUCHPAD_X_MAX 3047u\n"
+                "#define WN8030_TOUCHPAD_Y_MAX 2031u\n"
+                "#define WN8030_POINTER_GAP_MS 200u\n"
+                "#define WN8030_GAP_BUCKETS 8u\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            mt_c = (REPO / "package/YudiTrackpadMtFrame.c").read_text(encoding="utf-8")
+            mt_h = (REPO / "package/YudiTrackpadMtFrame.h").read_text(encoding="utf-8")
+            (tdp / "YudiTrackpadMtFrame.h").write_text(mt_h, encoding="utf-8")
+            (tdp / "YudiTrackpadMtFrame.c").write_text(mt_c, encoding="utf-8")
+            src = tdp / "test_mt.c"
+            exe = tdp / "test_mt"
+            src.write_text(
+                r'''
+                #include <assert.h>
+                #include <stdint.h>
+                #include <string.h>
+                #include "YudiTrackpadMtFrame.h"
+
+                static void set_finger(uint8_t pkt[21], unsigned idx, uint8_t id, uint16_t x, uint16_t y) {
+                    uint8_t *p = pkt + 2 + 6 * idx;
+                    p[0] = 0x07u; p[1] = id;
+                    p[2] = (uint8_t)(x & 0xffu); p[3] = (uint8_t)(x >> 8);
+                    p[4] = (uint8_t)(y & 0xffu); p[5] = (uint8_t)(y >> 8);
+                }
+                static int32_t unpack_s13(uint32_t v) { return (v & 0x1000u) ? (int32_t)(v | ~0x1fffu) : (int32_t)v; }
+
+                int main(void) {
+                    struct yudi_mt st;
+                    memset(&st, 0, sizeof st);
+                    struct yudi_mt_batch out;
+
+                    /* 1. Single finger at corners verifies exact 95.20 x 63.50 mm bounds */
+                    uint8_t p1[21] = {0}; p1[0] = 0x19; p1[20] = 1;
+                    set_finger(p1, 0, 1, 0, 0);
+                    assert(yudi_mt_report(&st, p1, 100, &out) == 1);
+                    assert(out.length[0] == 4 + 9);
+                    assert(out.data[0][0] == 0x31);
+                    const uint8_t *c0 = out.data[0] + 4;
+                    int32_t rx = unpack_s13(c0[0] | ((c0[1] & 0x1fu) << 8));
+                    int32_t ry = unpack_s13((c0[1] >> 5) | (c0[2] << 3) | ((c0[3] & 0x03u) << 11));
+                    assert(rx == -2380 && ry == -2500);
+                    assert(((c0[3] >> 5) & 7u) == 3u); /* touching start */
+
+                    /* Move to max corner (3047, 2031) -> (+2380, +675) */
+                    memset(p1, 0, sizeof p1); p1[0] = 0x19; p1[20] = 1;
+                    set_finger(p1, 0, 1, 3047, 2031);
+                    assert(yudi_mt_report(&st, p1, 108, &out) == 1);
+                    assert(out.length[0] == 4 + 9);
+                    c0 = out.data[0] + 4;
+                    rx = unpack_s13(c0[0] | ((c0[1] & 0x1fu) << 8));
+                    ry = unpack_s13((c0[1] >> 5) | (c0[2] << 3) | ((c0[3] & 0x03u) << 11));
+                    assert(rx == 2380 && ry == 675);
+                    assert(((c0[3] >> 5) & 7u) == 4u); /* active move */
+
+                    /* 2. Release -> emits retire frame (state 7) + 4-byte empty convergence frame */
+                    memset(p1, 0, sizeof p1); p1[0] = 0x19; p1[20] = 0;
+                    assert(yudi_mt_report(&st, p1, 116, &out) == 2);
+                    assert(out.length[0] == 4 + 9 && ((out.data[0][4 + 3] >> 5) & 7u) == 7u);
+                    assert(out.length[1] == 4);
+
+                    /* 3. Hybrid 4-finger gesture (packet 1 has count=4 + 3 fingers, packet 2 has count=0 + 1 finger) */
+                    uint8_t h1[21] = {0}; h1[0] = 0x19; h1[20] = 4;
+                    set_finger(h1, 0, 1, 500, 500);
+                    set_finger(h1, 1, 2, 1000, 500);
+                    set_finger(h1, 2, 3, 1500, 500);
+                    assert(yudi_mt_report(&st, h1, 200, &out) == 0); /* staged, awaiting continuation */
+                    uint8_t h2[21] = {0}; h2[0] = 0x19; h2[20] = 0;
+                    set_finger(h2, 0, 4, 2000, 500);
+                    assert(yudi_mt_report(&st, h2, 202, &out) == 1);
+                    assert(out.length[0] == 4 + 4 * 9);
+                    assert(st.fingers_down == 4 && st.wide == 1);
+                    return 0;
+                }
+                ''',
+                encoding="utf-8",
+            )
+            subprocess.run(
+                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(tdp),
+                 str(tdp / "YudiTrackpadMtFrame.c"), str(src), "-o", str(exe)],
+                check=True,
+            )
+            subprocess.run([str(exe)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

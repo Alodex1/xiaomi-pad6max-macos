@@ -86,6 +86,9 @@ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b)
      * Linux's default NATIVE_WIFI clears vif offload while our TX still
      * supplies Ethernet, so the host/firmware contracts would disagree. */
     ath11k_frame_mode = ATH11K_HW_TXRX_ETHERNET;
+    /* Enable the 12 MiB O(1) DMA skb/page pool (matches upstream ath12k nw_wifi.c:326)
+     * so RX/TX hot paths reuse buffers instead of dma_free + rb_erase + bzero per packet. */
+    nw_wifi_buffer_pool_configure(12u * 1024u * 1024u);
     lx_root_init(); nw_qrtr_init(); nw_wifi_set_hooks(&hooks);
     int r = mhi_init_hook();
     if (r) return r;
@@ -133,7 +136,17 @@ void nw_wifi_stop(void)
  * Their absence is recorded rather than reporting firmware statistics that
  * were never requested or received. */
 void nw_wifi_htt_stats(int type) { lx_log(7, "ath11k: optional HTT counter type %d not requested", type); }
-void nw_wifi_rx_state(char *out, int n) { if (n > 0) snprintf(out, n, "RX frames=%u", nw_wifi_stats.frames); }
+void nw_wifi_rx_state(char *out, int n)
+{
+    if (n <= 0) return;
+    struct nw_buffer_stats bs;
+    nw_wifi_buffer_stats_get(&bs);
+    snprintf(out, n, "RX frames=%u pool=%llu/%llu live=%llu",
+             nw_wifi_stats.frames,
+             (unsigned long long)bs.pool_hits,
+             (unsigned long long)bs.pool_misses,
+             (unsigned long long)bs.live_dma);
+}
 void nw_wifi_ring_state(char *out, int n) { if (n > 0) snprintf(out, n, "ath11k ring snapshot unavailable"); }
 void nw_wifi_tx_reasons(char *out, int n) { if (n > 0) snprintf(out, n, "ath11k tx reason snapshot unavailable"); }
 

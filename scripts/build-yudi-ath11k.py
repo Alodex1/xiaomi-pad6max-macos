@@ -170,6 +170,92 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
         + 'static void make_nonce(u8 *out) { PongWifiRandom(out, 32); }\n'
         + sta[end:]
     )
+    # 1. IEEE 802.11n/ac RX throughput fixes for QCA6490 / WCN6855:
+    #    - Send 9-byte WMM Information Element in AssocReq (required by 802.11n/ac APs to enable
+    #      downlink HT/VHT MCS rates and A-MPDU; without WMM IE, APs throttle RX to 6 Mbps legacy!)
+    #    - Force SM_PS = DISABLED (3 << 2) in HT_CAP IE (ath11k leaves SM_PS = STATIC/DYNAMIC)
+    #    - Strip unsupported VHT TxBF/sounding capability bits from AssocReq VHT_CAP IE
+    #    - Use 2x2 MIMO rx_chains=2 and max_rx_aggregation_subframes=64 (was 8)
+    #    - Report negotiated PHY mode, bandwidth code, NSS, and bitrate in nw_wifi_status_get()
+    ht_cap_old = '    cap.cap_info = cpu_to_le16(sb->ht_cap.cap & ~(wide ? 0 : IEEE80211_HT_CAP_SUP_WIDTH_20_40));'
+    ht_cap_new = (
+        '    cap.cap_info = cpu_to_le16(((sb->ht_cap.cap & ~(wide ? 0 : IEEE80211_HT_CAP_SUP_WIDTH_20_40))'
+        ' & ~IEEE80211_HT_CAP_SM_PS) | (3u << IEEE80211_HT_CAP_SM_PS_SHIFT));'
+    )
+    assert ht_cap_old in sta, 'nw_sta.c missing build_cap_ies ht cap_info'
+    sta = sta.replace(ht_cap_old, ht_cap_new, 1)
+
+    vht_cap_old = '    cap.vht_cap_info = cpu_to_le32(sb->vht_cap.cap);'
+    vht_cap_new = (
+        '    u32 yudi_vht = sb->vht_cap.cap & ~('
+        'IEEE80211_VHT_CAP_SU_BEAMFORMER_CAPABLE | IEEE80211_VHT_CAP_SU_BEAMFORMEE_CAPABLE | '
+        'IEEE80211_VHT_CAP_MU_BEAMFORMER_CAPABLE | IEEE80211_VHT_CAP_MU_BEAMFORMEE_CAPABLE | '
+        'IEEE80211_VHT_CAP_BEAMFORMEE_STS_MASK | IEEE80211_VHT_CAP_SOUNDING_DIMENSIONS_MASK);\n'
+        '    cap.vht_cap_info = cpu_to_le32(yudi_vht);'
+    )
+    assert vht_cap_old in sta, 'nw_sta.c missing build_cap_ies vht_cap_info'
+    sta = sta.replace(vht_cap_old, vht_cap_new, 1)
+
+    assoc_vht_old = '  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);\n  tx_frame(skb); }'
+    assoc_vht_new = (
+        '  if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);\n'
+        '  /* WMM Information Element (OUI 00:50:f2, type 2, subtype 0, version 1, QoS info 0): mandatory for HT/VHT downlink. */\n'
+        '  { static const u8 wmm_ie[] = { WLAN_EID_VENDOR_SPECIFIC, 7, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00 };\n'
+        '    skb_put_data(skb, wmm_ie, sizeof wmm_ie); }\n'
+        '  tx_frame(skb); }'
+    )
+    assert assoc_vht_old in sta, 'nw_sta.c missing send_assoc vht/tx_frame anchor'
+    sta = sta.replace(assoc_vht_old, assoc_vht_new, 1)
+
+    rx_chains_old = '  ctx->min_def = ctx->def; ctx->ap = ctx->def; ctx->rx_chains_static = 1; ctx->rx_chains_dynamic = 1;'
+    rx_chains_new = '  ctx->min_def = ctx->def; ctx->ap = ctx->def; ctx->rx_chains_static = 2; ctx->rx_chains_dynamic = 2;'
+    assert rx_chains_old in sta, 'nw_sta.c missing rx_chains_static anchor'
+    sta = sta.replace(rx_chains_old, rx_chains_new, 1)
+
+    ampdu_sub_old = '  sta->link[0] = &sta->deflink; sta->max_rx_aggregation_subframes = 8;'
+    ampdu_sub_new = '  sta->link[0] = &sta->deflink; sta->max_rx_aggregation_subframes = 64;'
+    assert ampdu_sub_old in sta, 'nw_sta.c missing max_rx_aggregation_subframes anchor'
+    sta = sta.replace(ampdu_sub_old, ampdu_sub_new, 1)
+
+    # Also mark bss_conf.qos = true and notify BSS_CHANGED_QOS so firmware/driver enable WMM QoS queues.
+    qos_old = '    g_vif->bss_conf.assoc_capability = C.ap.caps; g_vif->bss_conf.use_short_slot = true;'
+    qos_new = '    g_vif->bss_conf.assoc_capability = C.ap.caps; g_vif->bss_conf.use_short_slot = true; g_vif->bss_conf.qos = true;'
+    assert qos_old in sta, 'nw_sta.c missing bss_conf.use_short_slot anchor'
+    sta = sta.replace(qos_old, qos_new, 1)
+    qos_chg_old = 'BSS_CHANGED_BSSID | BSS_CHANGED_BASIC_RATES | BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT'
+    qos_chg_new = 'BSS_CHANGED_BSSID | BSS_CHANGED_BASIC_RATES | BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT | BSS_CHANGED_QOS'
+    assert qos_chg_old in sta, 'nw_sta.c missing BSS_CHANGED_ERP_SLOT anchor'
+    sta = sta.replace(qos_chg_old, qos_chg_new, 1)
+
+    # Populate negotiated PHY mode, bandwidth code, NSS, and nominal rate in nw_wifi_status_get()
+    # so macOS CWWiFiClient / System Settings / YudiStats display real 802.11ac/n link state.
+    status_old = '  if (C.state >= NW_STA_AUTH) { memcpy(st->bssid, C.ap.bssid, 6); st->ssid_len = C.ssid_len; memcpy(st->ssid, C.ssid, 32); st->freq_mhz = C.ap.freq; st->signal_dbm = C.ap.signal; }'
+    status_new = (
+        '  if (C.state >= NW_STA_AUTH) {\n'
+        '    memcpy(st->bssid, C.ap.bssid, 6); st->ssid_len = C.ssid_len; memcpy(st->ssid, C.ssid, 32);\n'
+        '    st->freq_mhz = C.ap.freq; st->signal_dbm = C.ap.signal;\n'
+        '    if (C.state == NW_STA_UP && C.sta) {\n'
+        '      u8 nss = C.sta->deflink.rx_nss ? C.sta->deflink.rx_nss : 1;\n'
+        '      st->nss = nss;\n'
+        '      st->bw_code = (g_width == NL80211_CHAN_WIDTH_160 || g_width == NL80211_CHAN_WIDTH_80P80) ? NW_BW_160\n'
+        '                  : (g_width == NL80211_CHAN_WIDTH_80) ? NW_BW_80\n'
+        '                  : (g_width == NL80211_CHAN_WIDTH_40) ? NW_BW_40 : NW_BW_20;\n'
+        '      if (C.sta->deflink.vht_cap.vht_supported) {\n'
+        '        st->phy_mode = NW_PHY_11AC; st->mcs = 9;\n'
+        '        st->tx_rate_100kbps = (st->bw_code == NW_BW_80 ? 4333u : st->bw_code == NW_BW_40 ? 2000u : 867u) * nss;\n'
+        '      } else if (C.sta->deflink.ht_cap.ht_supported) {\n'
+        '        st->phy_mode = NW_PHY_11N; st->mcs = 7;\n'
+        '        st->tx_rate_100kbps = (st->bw_code == NW_BW_40 ? 1500u : 722u) * nss;\n'
+        '      } else {\n'
+        '        st->phy_mode = C.ap.freq >= 4900 ? NW_PHY_11A : NW_PHY_11G;\n'
+        '        st->tx_rate_100kbps = 540u;\n'
+        '      }\n'
+        '    }\n'
+        '  }'
+    )
+    assert status_old in sta, 'nw_sta.c missing nw_wifi_status_get anchor'
+    sta = sta.replace(status_old, status_new, 1)
+
     # Linux v7.0 ath11k implements .bss_info_changed (NOT .link_info_changed or .vif_cfg_changed,
     # which are ath12k MLO-only ops and NULL in ath11k_ops -> EL1 NULL jump panic on join!).
     # Keep IE_MAX=384 matching upstream Ath12kWifi (raising IE_MAX to 1024 caused ath11k

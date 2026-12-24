@@ -711,86 +711,22 @@ compile_cpp(hid_src, HID_OUT / 'NativeHidInput.o', (
     '-DNATIVE_HID_SOURCE_API=1',
     '-mgeneral-regs-only',
 ))
-# SM8475 (yudi) Nanosic 803 magnetic keyboard + touchpad HID cover (compiled against the same IOHIDDevice ABI)
+# SM8475 (yudi) Nanosic 803 magnetic keyboard + native Apple Multitouch Trackpad (MTCompactV7 FIFO)
 KBD_OUT = OUT / 'yudi-keyboard'
 KBD_OUT.mkdir(parents=True, exist_ok=True)
 wn_h_src = KBD_OUT / 'Wn8030.h'
 wn_h_txt = (KITS / 'Wn8030.h').read_text()
 # yudi nanosic,803 prefixes I2C write commands with client addr 0x4c (not 0x5c)
 require('#define WN8030_REG_WRITE 0x5cu' in wn_h_txt, 'Wn8030.h missing WN8030_REG_WRITE')
-wn_h_txt = wn_h_txt.replace('#define WN8030_REG_WRITE 0x5cu', '#define WN8030_REG_WRITE 0x4cu', 1)
-wn_h_old = '    uint32_t gaps[WN8030_GAP_BUCKETS];\n};'
-wn_h_new = ('    uint32_t gaps[WN8030_GAP_BUCKETS];\n'
-            '    uint32_t tap_start_ms, tap_travel;\n'
-            '    uint8_t tap_max_fingers, tap_had_click, tap_release_pending;\n'
-            '};')
-require(wn_h_old in wn_h_txt, 'Wn8030.h missing pointer gap field')
-wn_h_src.write_text(wn_h_txt.replace(wn_h_old, wn_h_new, 1))
+wn_h_src.write_text(wn_h_txt.replace('#define WN8030_REG_WRITE 0x5cu', '#define WN8030_REG_WRITE 0x4cu', 1))
 wn_c_src = KBD_OUT / 'Wn8030.c'
-wn_c_txt = (KITS / 'Wn8030.c').read_text()
-wn_c_repls = [
-    ('    const int paused = now_ms - state->at_ms > WN8030_POINTER_GAP_MS;\n'
-     '    ++state->reports;',
-     '    const int paused = now_ms - state->at_ms > WN8030_POINTER_GAP_MS;\n'
-     '    const uint8_t prev_fingers = state->fingers;\n'
-     '    uint32_t step_travel = 0;\n'
-     '    ++state->reports;'),
-    ('        const int32_t dx = x - state->x, dy = state->y - y;\n'
-     '        if (fingers == 1) {state->move_x += dx; state->move_y += dy;}',
-     '        const int32_t dx = x - state->x, dy = state->y - y;\n'
-     '        step_travel = (uint32_t)(dx < 0 ? -dx : dx) + (uint32_t)(dy < 0 ? -dy : dy);\n'
-     '        if (fingers == 1) {state->move_x += dx; state->move_y += dy;}'),
-    ('    if (touchpad[1] & 2u) buttons |= 2u;\n'
-     '    const int32_t mx = pointer_take(&state->move_x, 1, 32767), my = pointer_take(&state->move_y, 1, 32767);',
-     '    if (touchpad[1] & 2u) buttons |= 2u;\n'
-     '    if (fingers > 0) {\n'
-     '        if (prev_fingers == 0 || paused) {\n'
-     '            state->tap_start_ms = now_ms;\n'
-     '            state->tap_travel = 0;\n'
-     '            state->tap_max_fingers = (uint8_t)fingers;\n'
-     '            state->tap_had_click = 0;\n'
-     '        } else {\n'
-     '            if (fingers > state->tap_max_fingers) state->tap_max_fingers = (uint8_t)fingers;\n'
-     '            state->tap_travel += step_travel;\n'
-     '        }\n'
-     '        if (touchpad[1] & 3u) state->tap_had_click = 1;\n'
-     '    } else if (prev_fingers > 0) {\n'
-     '        if (!paused && !state->tap_had_click && !buttons && state->tap_max_fingers >= 1 && state->tap_max_fingers <= 2 &&\n'
-     '            (uint32_t)(now_ms - state->tap_start_ms) <= 320u && state->tap_travel <= 140u) {\n'
-     '            buttons |= (state->tap_max_fingers >= 2u) ? 2u : 1u;\n'
-     '            state->tap_release_pending = 1u;\n'
-     '        }\n'
-     '        state->tap_start_ms = 0;\n'
-     '        state->tap_travel = 0;\n'
-     '        state->tap_max_fingers = 0;\n'
-     '        state->tap_had_click = 0;\n'
-     '    }\n'
-     '    const int32_t mx = pointer_take(&state->move_x, 1, 32767), my = pointer_take(&state->move_y, 1, 32767);'),
-]
-for old, new in wn_c_repls:
-    require(old in wn_c_txt, f'Wn8030.c missing: {old[:80]}')
-    wn_c_txt = wn_c_txt.replace(old, new, 1)
-wn_c_src.write_text(wn_c_txt)
+wn_c_src.write_text((KITS / 'Wn8030.c').read_text())
 compile_c(wn_c_src, KBD_OUT / 'Wn8030.o', extra=('-I', str(KBD_OUT), '-I', str(KITS)))
+compile_c(KITS / 'YudiTrackpadMtFrame.c', KBD_OUT / 'YudiTrackpadMtFrame.o', extra=('-I', str(KBD_OUT), '-I', str(KITS)))
 
+# Keep compiled filename KeyboardCover.cpp so clang emits __GLOBAL__sub_I_KeyboardCover.cpp expected by KeyboardProbe.cpp.
 kbd_cover_src = KBD_OUT / 'KeyboardCover.cpp'
-kbd_cover_txt = (KITS / 'KeyboardCover.cpp').read_text()
-kbd_cover_old = ('        gate->runAction(&ShengKeyboardCover::submitAction, copy, reinterpret_cast<void *>(uintptr_t(length)));\n'
-                 '    }\n'
-                 '    void setEnabled(bool on) {')
-kbd_cover_new = ('        gate->runAction(&ShengKeyboardCover::submitAction, copy, reinterpret_cast<void *>(uintptr_t(length)));\n'
-                 '#if NATIVE_COVER_POINTER\n'
-                 '        if (pointer.tap_release_pending) {\n'
-                 '            pointer.tap_release_pending = 0;\n'
-                 '            pointer.buttons = 0;\n'
-                 '            uint8_t release[WN8030_POINTER_REPORT] = {WN8030_POINTER_ID, 0, 0, 0, 0, 0, 0, 0};\n'
-                 '            gate->runAction(&ShengKeyboardCover::submitAction, release, reinterpret_cast<void *>(uintptr_t(WN8030_POINTER_REPORT)));\n'
-                 '        }\n'
-                 '#endif\n'
-                 '    }\n'
-                 '    void setEnabled(bool on) {')
-require(kbd_cover_old in kbd_cover_txt, 'KeyboardCover.cpp missing pointer submit')
-kbd_cover_src.write_text(kbd_cover_txt.replace(kbd_cover_old, kbd_cover_new, 1))
+kbd_cover_src.write_text((KITS / 'YudiKeyboardCover.cpp').read_text())
 compile_cpp(kbd_cover_src, KBD_OUT / 'KeyboardCover.o', (
     '-I', str(KBD_OUT),
     '-I', str(hid_inc),
@@ -1328,7 +1264,7 @@ run(['xcrun', 'ar', 'rcs', archive,
      GPU_OUT / 'GpuMemoryPool.o', GPU_OUT / 'GpuPowerProbe.o',
      hid_late, kbd_late, HID_OUT / 'hid-bindings.o', HID_OUT / 'hid-addresses.o',
      HID_OUT / 'HidInputProbe.o', HID_OUT / 'YudiTouchProbe.o', HID_OUT / 'ButtonProbe.o', SLEEP_OUT / 'ShengSleep.o', HID_OUT / 'NvtFirmware.o',
-     KBD_OUT / 'Wn8030.o', KBD_OUT / 'KeyboardProbe.o',
+     KBD_OUT / 'Wn8030.o', KBD_OUT / 'YudiTrackpadMtFrame.o', KBD_OUT / 'KeyboardProbe.o',
      BL_OUT / 'GeniI2c.o', BL_OUT / 'BacklightProbe.o', BL_OUT / 'YudiPanelEsd.o', bl_late,
      USB_OUT / 'QcomRpmh.o', usb_late, USB_OUT / 'usb-bindings.o', USB_OUT / 'usb-addresses.o', USB_OUT / 'YudiUsbCdc.o', USB_OUT / 'UsbProbe.o',
      CF_OUT / 'CpuFreqProbe.o', CF_OUT / 'ThermalProbe.o', CF_OUT / 'DisplayTimingProbe.o', CF_OUT / 'YudiDpuVblank.o',

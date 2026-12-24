@@ -47,11 +47,16 @@ final class SystemStatsModel: ObservableObject {
     var battExternal: Bool = false
     var battCharging: Bool = false
     var battWatts: Double = 0
+    var battCellWatts: Double = 0
     var battVolts: Double = 0
     var battAmps: Double = 0
     var battTempC: Double = 0
     var battCycles: Int = 0
     var battHealth: Int = 100
+    var adapterVolts: Double = 0
+    var adapterAmps: Double = 0
+    var adapterMaxWatts: Double = 0
+    var adapterLiveWatts: Double = 0
 
     var diskUsedGB: Double = 0
     var diskTotalGB: Double = 0
@@ -668,22 +673,56 @@ final class SystemStatsModel: ObservableObject {
         battExternal = (state == kIOPSACPowerValue as String)
         battCharging = desc[kIOPSIsChargingKey as String] as? Bool ?? false
 
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        let yudiSvc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("YudiBattery"))
+        let service = yudiSvc != 0 ? yudiSvc : IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         if service != 0 {
             defer { IOObjectRelease(service) }
-            if let v = IORegistryEntryCreateCFProperty(service, "Voltage" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int {
+            func readSigned64(_ key: String) -> Int64? {
+                guard let raw = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+                      let num = raw as? NSNumber else { return nil }
+                return Int64(bitPattern: num.uint64Value)
+            }
+            if let v = readSigned64("Voltage"), v > 0 {
                 battVolts = Double(v) / 1000.0
             }
-            if let a = IORegistryEntryCreateCFProperty(service, "InstantAmperage" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int {
+            if let a = readSigned64("InstantAmperage") ?? readSigned64("Amperage") {
                 battAmps = Double(a) / 1000.0
             }
-            if let t = IORegistryEntryCreateCFProperty(service, "Temperature" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int {
+            if let t = readSigned64("Temperature"), t > 0 {
                 battTempC = Double(t) / 100.0
             }
-            if let c = IORegistryEntryCreateCFProperty(service, "CycleCount" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int {
-                battCycles = c
+            if let c = readSigned64("CycleCount"), c >= 0 {
+                battCycles = Int(c)
             }
-            battWatts = abs(battVolts * battAmps)
+            let nomCap = readSigned64("NominalChargeCapacity") ?? readSigned64("AppleRawMaxCapacity") ?? 0
+            let designCap = readSigned64("DesignCapacity") ?? 0
+            if nomCap > 0 && designCap > 0 {
+                battHealth = min(100, max(1, Int((Double(nomCap) * 100.0 / Double(designCap)).rounded())))
+            }
+            battCellWatts = battVolts * battAmps
+
+            adapterVolts = 0
+            adapterAmps = 0
+            adapterMaxWatts = 0
+            adapterLiveWatts = 0
+            if let ad = IORegistryEntryCreateCFProperty(service, "AdapterDetails" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any] {
+                if let mv = (ad["AdapterVoltage"] as? NSNumber)?.int64Value, mv > 0 {
+                    adapterVolts = Double(mv) / 1000.0
+                }
+                if let ma = (ad["Current"] as? NSNumber)?.int64Value, ma > 0 {
+                    adapterAmps = Double(ma) / 1000.0
+                }
+                if let w = (ad["Watts"] as? NSNumber)?.int64Value, w > 0 {
+                    // SM8475 QTI battmgr publishes PowerMax in mW (e.g. 9890 mW = 9.9 W); AppleSmartBattery uses W
+                    adapterMaxWatts = w > 250 ? (Double(w) / 1000.0) : Double(w)
+                }
+                adapterLiveWatts = adapterVolts * adapterAmps
+            }
+            if battExternal {
+                battWatts = adapterLiveWatts > 0.1 ? adapterLiveWatts : (adapterMaxWatts > 0.1 ? adapterMaxWatts : abs(battCellWatts))
+            } else {
+                battWatts = abs(battCellWatts)
+            }
         }
     }
 
@@ -783,7 +822,7 @@ struct DashboardView: View {
                     HStack(spacing: 6) {
                         Text("Xiaomi Pad 6 Max 14")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("v3.7")
+                        Text("v3.10")
                             .font(.system(size: 10, weight: .medium))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Color.primary.opacity(0.08))
@@ -899,7 +938,7 @@ struct DashboardView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(.green)
                     Spacer()
-                    Text(String(format: "⚡ %.1f W", model.battWatts))
+                    Text(model.battExternal ? String(format: "⚡ 供电 %.1f W", model.battWatts) : String(format: "⚡ %.1f W", model.battWatts))
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(Color.green.opacity(0.16))
@@ -908,8 +947,11 @@ struct DashboardView: View {
                 ProgressView(value: Double(model.battPercent), total: 100)
                     .tint(.green)
                 Divider().opacity(0.4)
-                statRow("电压 / 电流", String(format: "%.2f V · %.2f A", model.battVolts, model.battAmps))
-                statRow("电池", String(format: "循环 %d 次 · %.1f°C", model.battCycles, model.battTempC))
+                if model.battExternal && model.adapterVolts > 0.1 {
+                    statRow("外部输入", String(format: "%.2f V · %.2f A (上限 %.1fW)", model.adapterVolts, model.adapterAmps, max(model.adapterMaxWatts, model.adapterLiveWatts)))
+                }
+                statRow("电芯电压 / 电流", String(format: "%.2f V · %+.2f A (%+.1fW)", model.battVolts, model.battAmps, model.battCellWatts))
+                statRow("电池", String(format: "健康 %d%% · 循环 %d 次 · %.1f°C", model.battHealth, model.battCycles, model.battTempC))
             }
             .padding(10)
             .background(Color.primary.opacity(0.045))

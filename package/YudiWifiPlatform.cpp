@@ -870,11 +870,11 @@ uint64_t dmaMap(void *p, size_t n, int) {
 }
 
 void dmaSync(uint64_t bus, size_t n, int) {
-    if (gWifi.arenaVa && n && bus >= kIova + 4096u) {
-        const uint64_t off = bus - (kIova + 4096u);
-        if (off < kArenaBytes && n <= kArenaBytes - off)
-            cleanCache(gWifi.arenaVa + off, n);
-    }
+    /* gWifi.arenaVa is mapped kIOMapInhibitCache with VM_WIMG_WCOMB pages,
+     * so CPU accesses never populate L1/L2 D-cache; a full barrier suffices
+     * without burning per-cacheline dc civac stalls on every RX/TX packet. */
+    (void)bus;
+    (void)n;
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
@@ -1105,6 +1105,7 @@ void wifiWorker(void *arg, wait_result_t) {
 
     bool netUp = false;
     unsigned burst = 0;
+    uint64_t lastTrafficMs = 0;
     for (;;) {
         const unsigned framesBefore = nw_wifi_stats.frames;
         pollWorker();
@@ -1153,12 +1154,18 @@ void wifiWorker(void *arg, wait_result_t) {
             }
         }
         const int active = polled || msiNow || busy > 0;
-        if (active && burst < 31u) {
-            ++burst;
-            continue;
+        if (active) {
+            lastTrafficMs = nowMs();
+            if (burst < 255u) {
+                ++burst;
+                continue;
+            }
         }
         burst = 0;
-        if (!msiNow) waitWorker(irqLive ? (active ? 100u : 25000u) : (active ? 500u : 1000u));
+        if (!msiNow) {
+            const bool warm = lastTrafficMs && (nowMs() - lastTrafficMs) < 25ULL;
+            waitWorker(irqLive ? (active ? 100u : 25000u) : (warm ? 50u : 1000u));
+        }
     }
 #else
     native_yudi_wifi_stats[0] = 41; // coldLink verified; ath11k archive not linked in this build

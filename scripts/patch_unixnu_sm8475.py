@@ -340,6 +340,48 @@ def patch_prepare_xnu_source_mirrors(unixnu: Path) -> None:
                 print(f"Patched {p}: CN mirror fallback for raw.githubusercontent.com")
 
 
+def patch_outside_window_cache_sync(unixnu: Path) -> None:
+    """Apply UniXNU PR #388: synchronize adopted outside-window RAM pages by VA instead of single-CPU set/way flush."""
+    patch_dir = unixnu / "profiles" / "os" / "macos-27.3-26C5035r" / "patches"
+    pfile = patch_dir / "xnu-12377" / "window-outside-page-cache-sync.patch"
+    series = patch_dir / "xnu" / "series"
+    if pfile.parent.is_dir() and not pfile.is_file():
+        pfile.write_text(
+            "Synchronize adopted outside-window pages by address (UniXNU PR #388).\n\n"
+            "diff --git a/osfmk/arm/caches.c b/osfmk/arm/caches.c\n"
+            "--- a/osfmk/arm/caches.c\n"
+            "+++ b/osfmk/arm/caches.c\n"
+            "@@ -314,7 +314,7 @@\n"
+            " {\n"
+            " \tpmap_paddr_t    paddr = ptoa(pp);\n"
+            " \n"
+            "-\tif (isphysmem(paddr)) {\n"
+            "+\tif (isphysmem(paddr) || pmap_valid_page(pp)) {\n"
+            " \t\tvm_offset_t     vaddr = phystokv(paddr);\n"
+            " \t\tInvalidatePoU_IcacheRegion(vaddr, PAGE_SIZE);\n"
+            " \t} else {\n",
+            encoding="utf-8",
+        )
+        print(f"Created {pfile}")
+    if series.is_file():
+        stxt = series.read_text(encoding="utf-8")
+        anchor = "../xnu-12377/window-outside-memory-adoption.patch"
+        entry = "../xnu-12377/window-outside-page-cache-sync.patch"
+        if anchor in stxt and entry not in stxt:
+            series.write_text(stxt.replace(anchor, f"{anchor}\n{entry}", 1), encoding="utf-8")
+            print(f"Updated {series} with {entry}")
+    # Also patch any already-extracted incremental XNU build tree in out/
+    out_dir = unixnu / "out"
+    if out_dir.is_dir():
+        old_c = "\tif (isphysmem(paddr)) {\n\t\tvm_offset_t     vaddr = phystokv(paddr);\n\t\tInvalidatePoU_IcacheRegion(vaddr, PAGE_SIZE);"
+        new_c = "\tif (isphysmem(paddr) || pmap_valid_page(pp)) {\n\t\tvm_offset_t     vaddr = phystokv(paddr);\n\t\tInvalidatePoU_IcacheRegion(vaddr, PAGE_SIZE);"
+        for caches_c in out_dir.rglob("osfmk/arm/caches.c"):
+            ctxt = caches_c.read_text(encoding="utf-8")
+            if old_c in ctxt:
+                caches_c.write_text(ctxt.replace(old_c, new_c, 1), encoding="utf-8")
+                print(f"Patched cached {caches_c} (UniXNU PR #388 by-address cache sync)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--unixnu", type=Path, default=Path.cwd())
@@ -349,10 +391,12 @@ def main() -> int:
 
     if args.mode in ("pre-fetch", "all"):
         patch_profile_toml(unixnu)
+        patch_outside_window_cache_sync(unixnu)
     if args.mode in ("post-fetch", "all"):
         patch_native_ufs_and_smmu(unixnu)
         patch_adreno_and_gmu(unixnu)
         patch_bootstrap_and_sectalign(unixnu)
+        patch_outside_window_cache_sync(unixnu)
         patch_prepare_xnu_source_mirrors(unixnu)
     print(f"SM8475 UniXNU patches ({args.mode}) complete.")
     return 0

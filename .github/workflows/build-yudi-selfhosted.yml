@@ -678,7 +678,7 @@ jobs:
             git -C UniXNU-sheng checkout -- hal/ShengAudioPlugIn.c || true
           fi
 
-          # Build YudiStats v3.9 directly on M1 Pro (2s, zero cloud queue)
+          # Build YudiStats v3.10 directly on M1 Pro (2s, zero cloud queue)
           if [ -f "yudi-port-lab/tools/YudiStatsV3.swift" ]; then
             mkdir -p artifacts/YudiStats.app/Contents/MacOS
             swiftc -O -target arm64-apple-macos15.0 \
@@ -693,8 +693,8 @@ jobs:
             <key>CFBundleIdentifier</key><string>com.yudi.YudiStats</string>
             <key>CFBundleName</key><string>YudiStats</string>
             <key>CFBundleExecutable</key><string>YudiStats</string>
-            <key>CFBundleVersion</key><string>3.9</string>
-            <key>CFBundleShortVersionString</key><string>3.9</string>
+            <key>CFBundleVersion</key><string>3.10</string>
+            <key>CFBundleShortVersionString</key><string>3.10</string>
             <key>LSUIElement</key><true/>
           </dict>
           </plist>
