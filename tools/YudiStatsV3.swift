@@ -5,7 +5,17 @@ import Darwin
 import IOKit
 import IOKit.ps
 
-// MARK: - Live Telemetry Model (v3.4: SLPI TCS3701 ALS Auto-Brightness + BMI3x0 Auto-Rotation + ultra-low idle CPU)
+// MARK: - Fixed-Width Stacked Menu Bar Snapshot (zero horizontal jitter)
+
+struct MenuBarSnapshot: Equatable {
+    let cpu: Int
+    let ram: Int
+    let ssd: Int
+    let upText: String
+    let downText: String
+}
+
+// MARK: - Live Telemetry Model (v3.7: Fixed-Width Stacked MenuBar + SLPI ALS/Gravity + ultra-low idle CPU)
 
 final class SystemStatsModel: ObservableObject {
     var cpuPercent: Double = 0
@@ -92,7 +102,7 @@ final class SystemStatsModel: ObservableObject {
     private var hasPrevNet = false
     private var lastDiskTime: CFAbsoluteTime = 0
     private var lastBattTime: CFAbsoluteTime = 0
-    private var lastMenuBarTitle: String = ""
+    private var lastMenuBarSnapshot: MenuBarSnapshot?
 
     // Auto-rotation debounce + cooldown + auto-brightness smoothing state
     private var pendingOri: Int = -1
@@ -106,7 +116,7 @@ final class SystemStatsModel: ObservableObject {
     private var caffeinateProc: Process?
     private var timer: Timer?
     private var sensorTimer: Timer?
-    var onStatusBarUpdate: ((String) -> Void)?
+    var onStatusBarUpdate: ((MenuBarSnapshot) -> Void)?
 
     private let rotateFlagPath = (NSHomeDirectory() as NSString).appendingPathComponent(".yudi_auto_rotate")
     private let brightFlagPath = (NSHomeDirectory() as NSString).appendingPathComponent(".yudi_auto_brightness")
@@ -466,12 +476,22 @@ final class SystemStatsModel: ObservableObject {
             displayAngle = readDisplayAngle()
         }
 
-        let downStr = netDownKB >= 1024 ? String(format: "%.1fM", netDownKB / 1024.0) : String(format: "%.0fK", netDownKB)
-        let upStr = netUpKB >= 1024 ? String(format: "%.1fM", netUpKB / 1024.0) : String(format: "%.0fK", netUpKB)
-        let title = String(format: "CPU %d%%  RAM %d%%  SSD %d%%  ↓%@ ↑%@", Int(cpuPercent.rounded()), Int(memPercent.rounded()), diskPercent, downStr, upStr)
-        if title != lastMenuBarTitle {
-            lastMenuBarTitle = title
-            onStatusBarUpdate?(title)
+        let fmtSpeed: (Double) -> String = { kb in
+            if kb >= 1024.0 * 100.0 { return String(format: "%.0f M", kb / 1024.0) }
+            if kb >= 1024.0 { return String(format: "%.1f M", kb / 1024.0) }
+            if kb >= 100.0 { return String(format: "%.0f K", kb) }
+            return String(format: "%.1f K", kb)
+        }
+        let snap = MenuBarSnapshot(
+            cpu: Int(cpuPercent.rounded()),
+            ram: Int(memPercent.rounded()),
+            ssd: diskPercent,
+            upText: fmtSpeed(netUpKB),
+            downText: fmtSpeed(netDownKB)
+        )
+        if snap != lastMenuBarSnapshot {
+            lastMenuBarSnapshot = snap
+            onStatusBarUpdate?(snap)
         }
 
         // Single batched SwiftUI update ONLY when the popover is actually visible!
@@ -761,7 +781,7 @@ struct DashboardView: View {
                     HStack(spacing: 6) {
                         Text("Xiaomi Pad 6 Max 14")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("v3.5")
+                        Text("v3.7")
                             .font(.system(size: 10, weight: .medium))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Color.primary.opacity(0.08))
@@ -914,7 +934,7 @@ struct DashboardView: View {
                 .cornerRadius(12)
             }
 
-            Button(action: { withAnimation(.easeInOut(duration: 0.15)) { model.toggleDetails() } }) {
+            Button(action: { model.toggleDetails() }) {
                 HStack(spacing: 4) {
                     Image(systemName: model.showDetails ? "chevron.up" : "chevron.down")
                     Text(model.showDetails ? "收起详细参数" : "展开详细参数")
@@ -978,32 +998,86 @@ struct DashboardView: View {
     }
 }
 
-// MARK: - App Delegate (Menu Bar + NSPopover)
+// MARK: - App Delegate (Fixed-Width Stacked Menu Bar + Stable NSPopover)
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private static let kItemWidth: CGFloat = 178
+    private static let kImageSize = NSSize(width: 174, height: 22)
+
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private let model = SystemStatsModel()
 
+    private static let labelAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 7.0, weight: .semibold),
+        .foregroundColor: NSColor.black.withAlphaComponent(0.68)
+    ]
+    private static let valueAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 10.0, weight: .semibold),
+        .foregroundColor: NSColor.black
+    ]
+    private static let netAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium),
+        .foregroundColor: NSColor.black
+    ]
+
+    private static func renderMenuBarImage(_ s: MenuBarSnapshot) -> NSImage {
+        let size = kImageSize
+        let img = NSImage(size: size, flipped: false) { _ in
+            let drawCol: (CGFloat, CGFloat, String, String) -> Void = { x, w, lbl, val in
+                let lSz = (lbl as NSString).size(withAttributes: labelAttrs)
+                let vSz = (val as NSString).size(withAttributes: valueAttrs)
+                (lbl as NSString).draw(at: NSPoint(x: x + floor((w - lSz.width) * 0.5), y: 12.0), withAttributes: labelAttrs)
+                (val as NSString).draw(at: NSPoint(x: x + floor((w - vSz.width) * 0.5), y: 0.5), withAttributes: valueAttrs)
+            }
+            let drawSep: (CGFloat) -> Void = { x in
+                NSColor.black.withAlphaComponent(0.28).setFill()
+                NSRect(x: x, y: 3.5, width: 0.75, height: 15.0).fill()
+            }
+
+            drawCol(1, 34, "CPU", "\(s.cpu)%")
+            drawSep(36.5)
+            drawCol(39, 34, "RAM", "\(s.ram)%")
+            drawSep(74.5)
+            drawCol(77, 34, "SSD", "\(s.ssd)%")
+            drawSep(112.5)
+
+            // Fixed-width right-aligned 2-line stacked network speed (↑ / ↓)
+            let netRight: CGFloat = 172.0
+            let upStr = "↑ \(s.upText)" as NSString
+            let dnStr = "↓ \(s.downText)" as NSString
+            let upSz = upStr.size(withAttributes: netAttrs)
+            let dnSz = dnStr.size(withAttributes: netAttrs)
+            upStr.draw(at: NSPoint(x: netRight - upSz.width, y: 11.0), withAttributes: netAttrs)
+            dnStr.draw(at: NSPoint(x: netRight - dnSz.width, y: 1.0), withAttributes: netAttrs)
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        // Strict fixed width: numeric updates never resize the status item or shift the popover!
+        statusItem = NSStatusBar.system.statusItem(withLength: Self.kItemWidth)
         if let btn = statusItem.button {
-            btn.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-            btn.title = "CPU --%  RAM --%"
+            btn.title = ""
+            btn.imagePosition = .imageOnly
+            btn.imageScaling = .scaleNone
+            btn.image = Self.renderMenuBarImage(MenuBarSnapshot(cpu: 0, ram: 0, ssd: 0, upText: "0.0 K", downText: "0.0 K"))
             btn.action = #selector(togglePopover(_:))
             btn.target = self
         }
 
         popover = NSPopover()
         popover.behavior = .transient
-        popover.animates = true
+        popover.animates = false
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: DashboardView(model: model))
 
-        model.onStatusBarUpdate = { [weak self] text in
+        model.onStatusBarUpdate = { [weak self] snap in
             DispatchQueue.main.async {
-                self?.statusItem.button?.title = text
+                self?.statusItem.button?.image = Self.renderMenuBarImage(snap)
             }
         }
         model.refresh(forceFull: true)
