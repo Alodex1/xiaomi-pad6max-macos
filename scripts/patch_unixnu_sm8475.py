@@ -110,7 +110,23 @@ def patch_native_ufs_and_smmu(unixnu: Path) -> None:
 
     for native_ufs in ufs_files:
         txt = native_ufs.read_text(encoding="utf-8")
+        modified = False
+        # Upstream ShengUfs PR #21 (9e9e055d): use PAGE_SIZE instead of hardcoded 4096
+        # in configureVerification() so kmem_alloc/mach_vm_protect stay page-aligned on 16K kernels.
+        if "UINT64_MAX - 4096" in txt:
+            txt = txt.replace("UINT64_MAX - 4096", "UINT64_MAX - PAGE_SIZE", 1)
+            modified = True
+        if "verifiedStorageBytes = tableBytes + 4096;" in txt:
+            txt = txt.replace(
+                "verifiedStorageBytes = tableBytes + 4096;",
+                "verifiedStorageBytes = tableBytes + PAGE_SIZE;",
+                1,
+            )
+            modified = True
         if "gDpuAttrs" in txt:
+            if modified:
+                native_ufs.write_text(txt, encoding="utf-8")
+                print(f"Patched {native_ufs} (16K PAGE_SIZE verification storage)")
             continue
         txt = txt.replace("smmuBypassStream (0x60,", "smmuBypassStream (0xe0,")
         txt = txt.replace("(((smr ^ 0x60U)", "(((smr ^ 0xe0U)")

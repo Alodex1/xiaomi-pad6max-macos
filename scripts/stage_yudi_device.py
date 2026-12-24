@@ -289,6 +289,203 @@ GPU_POWER_PROBE_REPLS: list[tuple[str, str]] = [
         "      gpuWr(A740_UCHE_MODE_CNTL, hbbLo << 21);\n"
         "      gpuWr(A740_RBBM_NC_MODE_CNTL, 1); }",
     ),
+    (
+        "bool physRead64(uint64_t pa, uint64_t *out) {\n"
+        "    const vm_offset_t va = ml_io_map_unmappable(vm_offset_t(pa & ~uint64_t(0xfff)), 0x1000, 0x7 /* VM_WIMG_IO */);\n"
+        "    if (!va) return false;\n"
+        "    *out = *reinterpret_cast<volatile uint64_t *>(va + (pa & 0xff8));\n"
+        "    ml_io_unmap(va, 0x1000);\n"
+        "    return true;\n"
+        "}",
+        "bool physRead64(uint64_t pa, uint64_t *out) {\n"
+        "    const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;\n"
+        "    const vm_offset_t va = ml_io_map_unmappable(vm_offset_t(pa & ~pageMask), PAGE_SIZE, 0x7 /* VM_WIMG_IO */);\n"
+        "    if (!va) return false;\n"
+        "    *out = *reinterpret_cast<volatile uint64_t *>(va + ((pa & pageMask) & ~uint64_t(7)));\n"
+        "    ml_io_unmap(va, PAGE_SIZE);\n"
+        "    return true;\n"
+        "}",
+    ),
+    (
+        "int lineAudit(uint64_t pa, size_t bytes, uint32_t *dirty, uint32_t *stale) {\n"
+        "    if (!bytes || ((pa | bytes) & 63) || (pa & 0xfff) + bytes > 0x1000 || !pmap_valid_address(pa)) return 1;\n"
+        "    const uint64_t began = mach_absolute_time();\n"
+        "    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa & ~uint64_t(0xfff)), 0x1000, 0x7 /* VM_WIMG_IO */);\n"
+        "    const vm_offset_t cached = phystokv(pa);\n"
+        "    if (!page || !cached) {if (page) ml_io_unmap(page, 0x1000); return 1;}\n"
+        "    const vm_offset_t dram = page + vm_offset_t(pa & 0xfff);",
+        "int lineAudit(uint64_t pa, size_t bytes, uint32_t *dirty, uint32_t *stale) {\n"
+        "    const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;\n"
+        "    if (!bytes || ((pa | bytes) & 63) || (pa & pageMask) + bytes > PAGE_SIZE || !pmap_valid_address(pa)) return 1;\n"
+        "    const uint64_t began = mach_absolute_time();\n"
+        "    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa & ~pageMask), PAGE_SIZE, 0x7 /* VM_WIMG_IO */);\n"
+        "    const vm_offset_t cached = phystokv(pa);\n"
+        "    if (!page || !cached) {if (page) ml_io_unmap(page, PAGE_SIZE); return 1;}\n"
+        "    const vm_offset_t dram = page + vm_offset_t(pa & pageMask);",
+    ),
+    (
+        "            if (!*dirty && !native_adreno_audit_attr) native_adreno_audit_attr = 0x100 | (pmap_cache_attributes(unsigned(pa >> 12)) & 0xff);\n"
+        "            ++*dirty;\n"
+        "        } else {\n"
+        "            ++*stale;\n"
+        "        }\n"
+        "    }\n"
+        "    ml_io_unmap(page, 0x1000);",
+        "            if (!*dirty && !native_adreno_audit_attr) native_adreno_audit_attr = 0x100 | (pmap_cache_attributes(unsigned(pa >> PAGE_SHIFT)) & 0xff);\n"
+        "            ++*dirty;\n"
+        "        } else {\n"
+        "            ++*stale;\n"
+        "        }\n"
+        "    }\n"
+        "    ml_io_unmap(page, PAGE_SIZE);",
+    ),
+    (
+        "bool dramPage(uint64_t pa, uint32_t *out) {\n"
+        "    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa), 0x1000, 0x7 /* VM_WIMG_IO */);\n"
+        "    if (!page) return false;\n"
+        "    for (unsigned i = 0; i < 1024; ++i) out[i] = reinterpret_cast<const volatile uint32_t *>(page)[i];\n"
+        "    ml_io_unmap(page, 0x1000);\n"
+        "    return true;\n"
+        "}",
+        "bool dramPage(uint64_t pa, uint32_t *out) {\n"
+        "    const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;\n"
+        "    const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa & ~pageMask), PAGE_SIZE, 0x7 /* VM_WIMG_IO */);\n"
+        "    if (!page) return false;\n"
+        "    const volatile uint32_t *src = reinterpret_cast<const volatile uint32_t *>(page + vm_offset_t(pa & pageMask));\n"
+        "    for (unsigned i = 0; i < 1024; ++i) out[i] = src[i];\n"
+        "    ml_io_unmap(page, PAGE_SIZE);\n"
+        "    return true;\n"
+        "}",
+    ),
+]
+
+BOOT_RESET_16K_REPLS: list[tuple[str, str]] = [
+    (
+        "enum {SpmiCore = 0xc400000, SpmiCoreSize = 0x3000, SpmiObsrvr = 0xc440000, SpmiChnls = 0xc500000, SpmiCnfg = 0xc42d000, SpmiCnfgSize = 0x4000};",
+        "enum {SpmiCore = 0xc400000, SpmiCoreSize = 0x3000, SpmiObsrvr = 0xc440000, SpmiChnls = 0xc500000, SpmiCnfg = 0xc42d000, SpmiCnfgSize = 0x4000};\n"
+        "static uint64_t boot_reset_page_size(void) {return (uint64_t)PAGE_SIZE;}\n"
+        "static uint64_t boot_reset_page_round(uint64_t size) {\n"
+        "  const uint64_t mask = boot_reset_page_size() - 1u;\n"
+        "  return (size + mask) & ~mask;\n"
+        "}",
+    ),
+    (
+        "struct reset_maps {\n"
+        "  struct br_arbiter a;\n"
+        "  struct br_found f;\n"
+        "  volatile uint32_t *obs, *chn;\n"
+        "  uint64_t obs_size, chn_size;\n"
+        "  int find;   // br_find's result, -1 before it ran\n"
+        "};\n"
+        "static void unmap_all(struct reset_maps *m) {\n"
+        "  if (m->a.core) ml_io_unmap((vm_offset_t)m->a.core, SpmiCoreSize);\n"
+        "  if (m->a.cnfg) ml_io_unmap((vm_offset_t)m->a.cnfg, SpmiCnfgSize);\n"
+        "  if (m->obs) ml_io_unmap((vm_offset_t)m->obs, (vm_size_t)m->obs_size);\n"
+        "  if (m->chn) ml_io_unmap((vm_offset_t)m->chn, (vm_size_t)m->chn_size);\n"
+        "  memset(m, 0, sizeof *m);\n"
+        "}\n"
+        "// Maps the arbiter, finds the SDAM's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.\n"
+        "static int open_maps(struct reset_maps *m, int want_write) {\n"
+        "  memset(m, 0, sizeof *m);\n"
+        "  m->find = -1;\n"
+        "  m->a.ee = 0;   // qcom,ee = <0>\n"
+        "  m->a.core = map(SpmiCore, SpmiCoreSize);\n"
+        "  m->a.cnfg = map(SpmiCnfg, SpmiCnfgSize);\n"
+        "  if (!m->a.core || !m->a.cnfg) return 1;\n"
+        "  m->find = br_find(&m->a, &m->f);\n"
+        "  if (m->find) return 2;\n"
+        "  m->obs_size = ((uint64_t)BR_OBS_APID_STRIDE * ((uint64_t)m->f.apid + 1) + 0xfff) & ~0xfffull;\n"
+        "  m->obs = map(SpmiObsrvr, m->obs_size);\n"
+        "  if (!m->obs) return 3;\n"
+        "  if (want_write) {\n"
+        "    m->chn_size = (uint64_t)BR_CHNL_APID_STRIDE * ((uint64_t)m->f.apid + 1);\n"
+        "    m->chn = map(SpmiChnls, m->chn_size);\n"
+        "    if (!m->chn) return 4;\n"
+        "  }\n"
+        "  return 0;\n"
+        "}",
+        "struct reset_maps {\n"
+        "  struct br_arbiter a;\n"
+        "  struct br_found f;\n"
+        "  volatile uint32_t *core_map, *cnfg_map, *obs, *chn;\n"
+        "  uint64_t core_size, cnfg_size, obs_size, chn_size;\n"
+        "  int find;   // br_find's result, -1 before it ran\n"
+        "};\n"
+        "static void unmap_all(struct reset_maps *m) {\n"
+        "  if (m->core_map) ml_io_unmap((vm_offset_t)m->core_map, (vm_size_t)m->core_size);\n"
+        "  if (m->cnfg_map) ml_io_unmap((vm_offset_t)m->cnfg_map, (vm_size_t)m->cnfg_size);\n"
+        "  if (m->obs) ml_io_unmap((vm_offset_t)m->obs, (vm_size_t)m->obs_size);\n"
+        "  if (m->chn) ml_io_unmap((vm_offset_t)m->chn, (vm_size_t)m->chn_size);\n"
+        "  memset(m, 0, sizeof *m);\n"
+        "}\n"
+        "// Maps the arbiter, finds the SDAM's APID and maps its observer (and, when asked, read/write) channels. 0 = ready.\n"
+        "static int open_maps(struct reset_maps *m, int want_write) {\n"
+        "  const uint64_t mask = boot_reset_page_size() - 1u;\n"
+        "  const uint64_t cnfg_off = (uint64_t)SpmiCnfg & mask;\n"
+        "  const uint64_t cnfg_base = (uint64_t)SpmiCnfg & ~mask;\n"
+        "  memset(m, 0, sizeof *m);\n"
+        "  m->find = -1;\n"
+        "  m->a.ee = 0;   // qcom,ee = <0>\n"
+        "  m->core_size = boot_reset_page_round(SpmiCoreSize);\n"
+        "  m->cnfg_size = boot_reset_page_round(cnfg_off + SpmiCnfgSize);\n"
+        "  m->core_map = map(SpmiCore, m->core_size);\n"
+        "  m->cnfg_map = map(cnfg_base, m->cnfg_size);\n"
+        "  if (!m->core_map || !m->cnfg_map) return 1;\n"
+        "  m->a.core = m->core_map;\n"
+        "  m->a.cnfg = (volatile uint32_t *)((volatile uint8_t *)m->cnfg_map + cnfg_off);\n"
+        "  m->find = br_find(&m->a, &m->f);\n"
+        "  if (m->find) return 2;\n"
+        "  m->obs_size = boot_reset_page_round((uint64_t)BR_OBS_APID_STRIDE * ((uint64_t)m->f.apid + 1));\n"
+        "  m->obs = map(SpmiObsrvr, m->obs_size);\n"
+        "  if (!m->obs) return 3;\n"
+        "  if (want_write) {\n"
+        "    m->chn_size = boot_reset_page_round((uint64_t)BR_CHNL_APID_STRIDE * ((uint64_t)m->f.apid + 1));\n"
+        "    m->chn = map(SpmiChnls, m->chn_size);\n"
+        "    if (!m->chn) return 4;\n"
+        "  }\n"
+        "  return 0;\n"
+        "}",
+    ),
+]
+
+ADSP_PROBE_16K_REPLS: list[tuple[str, str]] = [
+    (
+        "bool mapWindow(Window &w, uint64_t base, uint64_t size, IOOptionBits cache = kIOMapInhibitCache) {\n"
+        "    IODeviceMemory *memory = IODeviceMemory::withRange(base, size);\n"
+        "    w.map = memory ? memory->map(kIOMapAnywhere | cache) : nullptr;\n"
+        "    if (memory) memory->release();\n"
+        "    w.va = w.map ? reinterpret_cast<volatile uint8_t *>(w.map->getVirtualAddress()) : nullptr;\n"
+        "    return w.va != nullptr;\n"
+        "}",
+        "bool mapWindow(Window &w, uint64_t base, uint64_t size, IOOptionBits cache = kIOMapInhibitCache) {\n"
+        "    const uint64_t granule = PAGE_SIZE;\n"
+        "    const uint64_t offset = base & (granule - 1u);\n"
+        "    const uint64_t span = (size + offset + granule - 1u) & ~(granule - 1u);\n"
+        "    IODeviceMemory *memory = IODeviceMemory::withRange(base - offset, span);\n"
+        "    w.map = memory ? memory->map(kIOMapAnywhere | cache) : nullptr;\n"
+        "    if (memory) memory->release();\n"
+        "    w.va = w.map ? reinterpret_cast<volatile uint8_t *>(w.map->getVirtualAddress() + offset) : nullptr;\n"
+        "    return w.va != nullptr;\n"
+        "}",
+    ),
+]
+
+DISPLAY_TIMING_16K_REPLS: list[tuple[str, str]] = [
+    (
+        "    IODeviceMemory *memory = IODeviceMemory::withRange(kMdp, kMdpBytes);\n"
+        "    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;\n"
+        "    if (memory) memory->release();\n"
+        "    if (!map) {native_dpu_stats[0] = uint32_t(-1); return;}\n"
+        "    volatile uint32_t *mdp = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());",
+        "    const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;\n"
+        "    const uint64_t offset = kMdp & pageMask;\n"
+        "    const uint64_t span = (kMdpBytes + offset + pageMask) & ~pageMask;\n"
+        "    IODeviceMemory *memory = IODeviceMemory::withRange(kMdp - offset, span);\n"
+        "    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;\n"
+        "    if (memory) memory->release();\n"
+        "    if (!map) {native_dpu_stats[0] = uint32_t(-1); return;}\n"
+        "    volatile uint32_t *mdp = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress() + offset);",
+    ),
 ]
 
 GPU_DCVS_POLICY_REPLS: list[tuple[str, str]] = [
@@ -736,6 +933,17 @@ def stage_device(
     shutil.copytree(yudi_lab / "scripts" / "yudi_patches", yudi_dev / "scripts" / "yudi_patches", dirs_exist_ok=True)
 
     patch_gpu_sources(yudi_dev, unixnu_dir)
+
+    # Upstream 16K page-alignment fixes (UniXNU-sheng main) for BootReset.c, AdspProbe.cpp,
+    # and DisplayTimingProbe.cpp so ml_io_unmap and IODeviceMemory::withRange work on both 4K and 16K.
+    for rel, repls in (
+        ("package/BootReset.c", BOOT_RESET_16K_REPLS),
+        ("package/AdspProbe.cpp", ADSP_PROBE_16K_REPLS),
+        ("package/DisplayTimingProbe.cpp", DISPLAY_TIMING_16K_REPLS),
+    ):
+        p = yudi_dev / rel
+        if p.is_file():
+            apply_replacements(p, repls, rel)
 
     # Branding: report WCN6855 (SM8475 ath11k) instead of upstream sheng's WCN7850,
     # and gate the 10-second 13-line wifi-net traffic dump behind log-wifi=1.

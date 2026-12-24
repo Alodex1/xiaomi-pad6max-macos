@@ -236,8 +236,15 @@ if 'kBootStride=0x2fa0;' in nld_txt:
     nld_txt = nld_txt.replace('kBootStride=0x2fa0;', 'kBootStride=0x2d00;', 1)
 require('kBootStride=0x2d00;' in nld_txt, 'NativeLegacyDisplay.cpp missing yudi kBootStride=0x2d00')
 if 'IODeviceMemory::withRange(0xae01000,0x8f000);' in nld_txt:
-    nld_txt = nld_txt.replace('IODeviceMemory::withRange(0xae01000,0x8f000);', 'IODeviceMemory::withRange(0xae01000,0x83000);', 1)
-require('IODeviceMemory::withRange(0xae01000,0x83000);' in nld_txt, 'NativeLegacyDisplay.cpp missing yudi MDP range 0x83000')
+    # Align MDP mapping base/length to 16 KiB (0xae00000+0x84000) so both 4K and 16K kernels succeed,
+    # then offset mdp by +0x1000 back to 0xae01000.
+    nld_txt = nld_txt.replace('IODeviceMemory::withRange(0xae01000,0x8f000);', 'IODeviceMemory::withRange(0xae00000,0x84000);', 1)
+    nld_txt = nld_txt.replace(
+        'mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());',
+        'mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()+0x1000);',
+        1,
+    )
+require('IODeviceMemory::withRange(0xae00000,0x84000);' in nld_txt, 'NativeLegacyDisplay.cpp missing yudi 16K-aligned MDP range 0xae00000+0x84000')
 
 ROT_HELPER = '''static bool copyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,const void *src,uint64_t srcLength,uint64_t srcStride,
                             uint32_t width,uint32_t height,uint32_t rotOpt,bool swapped) {

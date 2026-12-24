@@ -81,13 +81,18 @@ if [[ "$NO_BOOT" == "--no-boot" ]]; then
   exit 0
 fi
 
-echo "=== [GATE 3] Safe RAM-boot transition (Port 0 -> Fastboot) ==="
+echo "=== [GATE 3] Safe RAM-boot transition (Port 0 / ADB -> Fastboot) ==="
+ADB="$SCRATCH/tools/pt35/platform-tools/adb"
 if ! "$FB" devices | grep -q fastboot; then
-  python3 - << 'PY'
+  if "$ADB" devices 2>/dev/null | grep -qE $'\t(recovery|device)$'; then
+    echo "Detected ADB/Recovery device; sending 'adb reboot bootloader'..."
+    "$ADB" reboot bootloader || true
+  else
+    python3 - << 'PY'
 import os, termios, time, glob
 ports = sorted(glob.glob("/dev/cu.usbmodem*"))
 if not ports:
-    raise SystemExit("ABORT: neither fastboot nor /dev/cu.usbmodem* found!")
+    raise SystemExit("ABORT: neither fastboot, adb, nor /dev/cu.usbmodem* found!")
 fd = os.open(ports[0], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
 attrs = termios.tcgetattr(fd)
 attrs[3] &= ~(termios.ICANON | termios.ECHO)
@@ -97,6 +102,7 @@ time.sleep(0.5)
 os.close(fd)
 print("Sent 'reboot fastboot now' to", ports[0])
 PY
+  fi
   for i in $(seq 1 25); do
     if "$FB" devices | grep -q fastboot; then
       echo "Fastboot ready at ${i}s"

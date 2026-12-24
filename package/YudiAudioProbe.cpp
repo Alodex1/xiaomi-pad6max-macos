@@ -429,16 +429,21 @@ bool setupBuffer() {
 
 bool setupShared() {
     const IOOptionBits shared = static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryKernelUserShared);
-    gAudio.control = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, 4096, 4096);
-    gAudio.outRing = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, kRingFrames * SHENG_AUDIO_OUT_CHANNELS * 2, 4096);
-    gAudio.inRing  = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, kRingFrames * SHENG_AUDIO_IN_CHANNELS * 2, 4096);
+    const size_t page = PAGE_SIZE;
+    auto roundPage = [=](size_t bytes) { return (bytes + page - 1u) & ~(page - 1u); };
+    const size_t ctlBytes = roundPage(4096u);
+    const size_t outBytes = roundPage(kRingFrames * SHENG_AUDIO_OUT_CHANNELS * 2u);
+    const size_t inBytes  = roundPage(kRingFrames * SHENG_AUDIO_IN_CHANNELS * 2u);
+    gAudio.control = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, ctlBytes, page);
+    gAudio.outRing = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, outBytes, page);
+    gAudio.inRing  = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, inBytes, page);
     if (!gAudio.control || !gAudio.outRing || !gAudio.inRing) return false;
     gAudio.ctl = static_cast<ShengAudioControl *>(gAudio.control->getBytesNoCopy());
     gAudio.out = static_cast<int16_t *>(gAudio.outRing->getBytesNoCopy());
     gAudio.in  = static_cast<int16_t *>(gAudio.inRing->getBytesNoCopy());
-    memset(gAudio.ctl, 0, 4096);
-    memset(gAudio.out, 0, kRingFrames * SHENG_AUDIO_OUT_CHANNELS * 2);
-    memset(gAudio.in,  0, kRingFrames * SHENG_AUDIO_IN_CHANNELS * 2);
+    memset(gAudio.ctl, 0, ctlBytes);
+    memset(gAudio.out, 0, outBytes);
+    memset(gAudio.in,  0, inBytes);
     mach_timebase_info_data_t tb;
     clock_timebase_info(&tb);
     ShengAudioControl *c = gAudio.ctl;
