@@ -622,26 +622,31 @@ jobs:
           find "$OUT_DIR" -maxdepth 6 \( -name "mach.development.bcm2837.unstripped.noctf" -o -name "xnu-inputs.json" \) -type f -print0 \
             | xargs -0 -I{} cp -v "{}" artifacts/
 
-          # Build updated 4K ShengAudio.driver with linear perceptual 16-step volume curve (fixes silent bars 1-5)
+          # Build updated 4K ShengAudio.driver with responsive perceptual volume curve (fixes barely-audible bars 1-5)
           if [ -f "UniXNU-sheng/scripts/build-sheng-audio-hal.py" ]; then
             python3 - <<'PYVOL'
-          import re
           from pathlib import Path
-          p = Path("UniXNU-sheng/hal/ShengAudioVolume.h")
+          p = Path("UniXNU-sheng/hal/ShengAudioPlugIn.c")
           t = p.read_text(encoding="utf-8")
-          new = (
-              "sheng_volume_db_steps[17] = {\n"
-              "    -72, -30, -25.5f, -21.5f, -18.0f, -15.0f, -12.5f, -10.3f, -8.5f,\n"
-              "    -6.9f, -5.5f, -4.3f, -3.2f, -2.2f, -1.3f, -0.6f, 0\n"
-              "};"
+          old = (
+              "static const Float32 kMinDb = -36.0f;\n"
+              "static Float32 toDb(Float32 scalar) {const Float32 r = 1.0f - (scalar < 0 ? 0 : scalar > 1 ? 1 : scalar); return kMinDb * r * r;}\n"
+              "static Float32 toScalar(Float32 db) {return db <= kMinDb ? 0.0f : db >= 0 ? 1.0f : 1.0f - sqrtf(db / kMinDb);}\n"
+              "static Float32 gain(void) {return gVolume <= 0.0f ? 0.0f : powf(10.0f, toDb(gVolume) / 20.0f);}"
           )
-          nt, n = re.subn(r"sheng_volume_db_steps\[17\]\s*=\s*\{[^}]*\};", new, t, count=1)
-          assert n == 1, "Failed to patch ShengAudioVolume.h"
-          p.write_text(nt, encoding="utf-8")
-          print("Patched ShengAudioVolume.h with responsive 1-16 perceptual volume curve (-30..0 dB)")
+          new = (
+              "static const Float32 kMinDb = -26.0f;\n"
+              "static Float32 toDb(Float32 scalar) {const Float32 s = scalar < 0 ? 0 : scalar > 1 ? 1 : scalar; return s <= 0.0f ? kMinDb : kMinDb * (1.0f - powf(s, 0.55f));}\n"
+              "static Float32 toScalar(Float32 db) {return db <= kMinDb ? 0.0f : db >= 0.0f ? 1.0f : powf(1.0f - db / kMinDb, 1.0f / 0.55f);}\n"
+              "static Float32 gain(void) {return gVolume <= 0.0f ? 0.0f : powf(10.0f, toDb(gVolume) / 20.0f);}"
+          )
+          t_norm = t.replace("\r\n", "\n")
+          assert old in t_norm, "Failed to match ShengAudioPlugIn.c volume curve"
+          p.write_text(t_norm.replace(old, new, 1), encoding="utf-8")
+          print("Patched ShengAudioPlugIn.c with responsive perceptual volume curve (-26..0 dB, s^0.55)")
           PYVOL
-            UNIXNU_PAGE_SIZE=4096 python3 UniXNU-sheng/scripts/build-sheng-audio-hal.py artifacts/audio-hal arm64e-apple-macos27.0 || true
-            git -C UniXNU-sheng checkout -- hal/ShengAudioVolume.h || true
+            UNIXNU_PAGE_SIZE=4096 python3 UniXNU-sheng/scripts/build-sheng-audio-hal.py artifacts/audio-hal arm64e-apple-macos27.0
+            git -C UniXNU-sheng checkout -- hal/ShengAudioPlugIn.c || true
           fi
 
           # Build YudiStats v3.5 directly on M1 Pro (2s, zero cloud queue)
