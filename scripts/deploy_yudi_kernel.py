@@ -31,7 +31,7 @@ SSH_KEY = Path.home() / ".ssh/yudi_ed25519"
 TABLET_IP = "192.168.2.162"
 GH_REPO = "a414339491-source/xiaomi-pad6max-macos"
 
-DEFAULT_FALLBACK_DIR = SCRATCH / "assets/flashable-26C5035r/stage60-bt-live-nmv3"
+DEFAULT_FALLBACK_DIR = SCRATCH / "assets/flashable-26C5035r/stage82-4k-novb"
 
 DEFAULT_KERNEL_ARGS = (
     "-v vc-text=1 kt_fixed_zones=120 use_contiguous_hint=0 "

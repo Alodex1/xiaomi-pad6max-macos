@@ -583,6 +583,18 @@ static int unixnu_aks_diag SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_aks_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_aks_diag, "A",
             "AppleKeyStoreState selector, per-user handle and recent-call telemetry");
+
+extern uint8_t *volatile boot_log_prev __attribute__((weak_import));
+extern volatile uint32_t boot_log_prev_bytes __attribute__((weak_import));
+static int unixnu_prev_log SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&boot_log_prev || !&boot_log_prev_bytes) return ENOENT;
+  const uint8_t *blob = __atomic_load_n(&boot_log_prev, __ATOMIC_ACQUIRE);
+  if (!blob) return ENOENT;
+  return SYSCTL_OUT(req, blob, __atomic_load_n(&boot_log_prev_bytes, __ATOMIC_RELAXED));
+}
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_prev_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_prev_log, "S",
+            "Previous run UFS boot/panic log snapshot");
 """
 
 DIAG_STUBS_PY = """\

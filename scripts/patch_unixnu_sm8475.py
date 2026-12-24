@@ -228,6 +228,29 @@ def patch_adreno_and_gmu(unixnu: Path) -> None:
             gpu_ctx.write_text(ctxt.replace(old, new, 1), encoding="utf-8")
             print(f"Patched {gpu_ctx}")
 
+    # Upstream Adreno740 PR #43 (7bc4d61c): disable IFPC (CP_SET_MARKER 0x101) at start of emitPrologue
+    # before context reset / SMMU table switch / WFI so GMU cannot collapse GX mid-prologue.
+    for ring_cpp in unixnu.rglob("NativeAdrenoRing.cpp"):
+        rtxt = ring_cpp.read_text(encoding="utf-8")
+        if "RingPrologueWords = 11," in rtxt and "size_t n=packet(words,0,RingThreadControl,&br,1);" in rtxt:
+            rtxt = rtxt.replace("RingPrologueWords = 11,", "RingPrologueWords = 13,", 1)
+            rtxt = rtxt.replace(
+                "    size_t n=packet(words,0,RingThreadControl,&br,1);",
+                "    /* Disable IFPC BEFORE context reset / SMMU table switch / WFI (Adreno740 PR #43). */\n"
+                "    size_t n=packet(words,0,RingThreadControl,&both,1);\n"
+                "    if(n)n=packet(words,n,RingSetMarker,&marker,1);\n"
+                "    if(n)n=packet(words,n,RingThreadControl,&br,1);",
+                1,
+            )
+            rtxt = rtxt.replace(
+                "    if(n)n=packet(words,n,RingThreadControl,&both,1);\n"
+                "    if(n)n=packet(words,n,RingSetMarker,&marker,1);",
+                "    if(n)n=packet(words,n,RingThreadControl,&both,1);",
+                1,
+            )
+            ring_cpp.write_text(rtxt, encoding="utf-8")
+            print(f"Patched {ring_cpp} (Adreno740 PR #43 IFPC-off before prologue)")
+
 
 def patch_bootstrap_and_sectalign(unixnu: Path) -> None:
     for bp in (

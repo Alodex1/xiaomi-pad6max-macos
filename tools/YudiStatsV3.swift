@@ -546,7 +546,7 @@ final class SystemStatsModel: ObservableObject {
 
     private func sampleMemory() {
         var stats = vm_statistics64()
-        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        var count = mach_msg_type_number_t(HOST_VM_INFO64_COUNT)
         let kr = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
                 host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
