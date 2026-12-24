@@ -281,6 +281,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("YudiOrientationDeg", slpi_h)
         self.assertIn("slpiPublishRegistry()", slpi_h)
         self.assertIn("slpiFlushQrtrTx()", slpi_h)
+        self.assertIn("slpiSendResumeTx(", slpi_h)
         run_host_c(
             r'''
             #include <assert.h>

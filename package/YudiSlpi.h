@@ -461,25 +461,55 @@ static void slpiIpcrtrState(void *, QcomGlinkChannel *, int up) {
     qcom_qrtr_start(&gSlpiQrtr);
 }
 
+static inline uint32_t slpiRd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline void slpiWr32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+/* Exact Linux net/qrtr/af_qrtr.c qrtr_send_resume_tx(): addresses (dst_node,dst_port) -> (src_node,src_port)
+ * so Hexagon SLPI user-PD endpoints (e.g. sensor_pd port 13) actually receive the flow-control credit. */
+static void slpiSendResumeTx(uint32_t src_node, uint32_t src_port, uint32_t dst_node, uint32_t dst_port) {
+    uint8_t pkt[QCOM_QRTR_HEADER + 20u] = {};
+    slpiWr32(pkt + 0u,  1u);
+    slpiWr32(pkt + 4u,  QCOM_QRTR_RESUME_TX);
+    slpiWr32(pkt + 8u,  dst_node);
+    slpiWr32(pkt + 12u, dst_port);
+    slpiWr32(pkt + 16u, 0u);
+    slpiWr32(pkt + 20u, 20u);
+    slpiWr32(pkt + 24u, src_node);
+    slpiWr32(pkt + 28u, src_port);
+    slpiWr32(pkt + 32u, QCOM_QRTR_RESUME_TX);
+    slpiWr32(pkt + 36u, dst_node);
+    slpiWr32(pkt + 40u, dst_port);
+    (void)slpiQrtrSendRaw(nullptr, pkt, sizeof(pkt));
+}
+
 static void slpiIpcrtrRx(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length) {
-    static uint32_t lastRes = 0;
     static uint32_t confirmLog = 0;
     native_slpi_stats[8] = native_slpi_stats[8] + 1;
-    if (data && length >= QCOM_QRTR_HEADER) {
-        const uint32_t cfm = (uint32_t)data[16] | ((uint32_t)data[17] << 8) |
-                             ((uint32_t)data[18] << 16) | ((uint32_t)data[19] << 24);
-        if (cfm && ++confirmLog <= 6u) {
-            const uint32_t dport = (uint32_t)data[28] | ((uint32_t)data[29] << 8) |
-                                   ((uint32_t)data[30] << 16) | ((uint32_t)data[31] << 24);
-            IOLog("[YUDI-SLPI] qrtr RX confirm_rx=%u dst_port=0x%x\n", cfm, dport);
+    bool needResume = false;
+    uint32_t snode = 0, sport = 0, dnode = 0, dport = 0;
+    if (data && length >= QCOM_QRTR_HEADER && slpiRd32(data) == 1u && slpiRd32(data + 4u) == QCOM_QRTR_DATA) {
+        const uint32_t cfm = slpiRd32(data + 16u);
+        if (cfm) {
+            needResume = true;
+            snode = slpiRd32(data + 8u);
+            sport = slpiRd32(data + 12u);
+            dnode = slpiRd32(data + 24u);
+            dport = slpiRd32(data + 28u);
         }
     }
     (void)qcom_qrtr_receive(&gSlpiQrtr, data, length);
-    slpiFlushQrtrTx();
-    if (gSlpiQrtr.resumes_sent != lastRes) {
-        lastRes = gSlpiQrtr.resumes_sent;
-        if (lastRes <= 6u) IOLog("[YUDI-SLPI] qrtr RESUME_TX #%u (refused=%u q=%u)\n", lastRes, gSlpiQrtr.tx_refused, gSlpiTxCount);
+    if (needResume) {
+        slpiSendResumeTx(snode, sport, dnode, dport);
+        if (++confirmLog <= 8u) {
+            IOLog("[YUDI-SLPI] RESUME_TX #%u (%u:0x%x -> %u:%u q=%u)\n",
+                  confirmLog, dnode, dport, snode, sport, gSlpiTxCount);
+        }
     }
+    slpiFlushQrtrTx();
     slpiScanQrtrServices();
 }
 
