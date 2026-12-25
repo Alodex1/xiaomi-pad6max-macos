@@ -27,13 +27,14 @@ for f in "$BOOT_IMG" "$PAYLOAD_IMG" "$KERNEL_MACHO" "$BOOT_JSON"; do
   [[ -f "$f" ]] || { echo "ABORT: missing required file: $f" >&2; exit 1; }
 done
 
-echo "=== [GATE 1] Kernel Mach-O binary safety audit ==="
-python3 - "$KERNEL_MACHO" "$BOOT_JSON" << 'PY'
-import json, sys
+echo "=== [GATE 1] Kernel Mach-O & UEFI FD binary safety audit ==="
+python3 - "$KERNEL_MACHO" "$BOOT_JSON" "$BOOT_IMG" << 'PY'
+import hashlib, json, struct, sys, zlib
 from pathlib import Path
 
 kp = Path(sys.argv[1])
 jp = Path(sys.argv[2])
+bp = Path(sys.argv[3])
 data = kp.read_bytes()
 assert len(data) > 100_000_000, f"kernel.macho too small: {len(data)}"
 assert b"kernel_stack_pages=2" not in data, "LETHAL: kernel_stack_pages=2 found in 4K kernel.macho!"
@@ -42,12 +43,27 @@ msr_cnt = data.count(b"\x28\xe2\x1b\xd5")
 assert msr_cnt == 0, f"UNPATCHED MSR 0xd51be228 count={msr_cnt}!"
 assert b"owner-staged-apps=1" in data, "Missing PE_builtin_boot_args!"
 
+# Verify boot.img carries a real DarwinBoot UEFI FD, NEVER the Dec-13 probe-v2 SILICIUM_UEFI.fd!
+boot = bp.read_bytes()
+assert boot[:8] == b"ANDROID!", "boot.img missing ANDROID! header"
+ksize = struct.unpack_from("<I", boot, 8)[0]
+kdata = boot[4096 : 4096 + ksize]
+gz_off = kdata.find(b"\x1f\x8b\x08")
+assert gz_off >= 0, "boot.img kernel missing gzipped UEFI payload"
+raw_uefi = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(kdata[gz_off:])
+uefi_sha = hashlib.sha256(raw_uefi).hexdigest()
+PROBE_V2_FD_SHAS = {
+    "1fc9150d603d0ba566f9f94b6df7e3a5be1c127d7012c7148f77e2065359a32f",
+}
+assert hashlib.sha256(raw_uefi[272:]).hexdigest() not in PROBE_V2_FD_SHAS, "LETHAL: probe-v2 SILICIUM_UEFI.fd packed instead of DarwinBoot UEFI FD!"
+assert b"PROBE COMPLETE" not in raw_uefi, "LETHAL: probe-v2 string inside UEFI FD!"
+
 meta = json.loads(jp.read_text())
 args = meta.get("kernel_args", "")
 assert 100 < len(args) <= 990, f"Unsafe kernel_args length: {len(args)} (must be <= 990)"
 for req in ("yudi-cdc=1", "yudi-cdc-smmu=1", "panel-esd=1", "ir3-debug=noaliastex"):
     assert req in args, f"Missing required safety boot-arg: {req}"
-print(f"GATE 1 PASS: kernel={len(data)//1048576} MiB, MSR=0, no 8KB stack bug, args={len(args)}B")
+print(f"GATE 1 PASS: kernel={len(data)//1048576} MiB, MSR=0, ZERO __NATIVE_DATA, uefi={uefi_sha[:12]}, args={len(args)}B")
 PY
 
 echo "=== [GATE 2] FAT32 payload.img 6-file integrity audit ==="
