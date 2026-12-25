@@ -493,8 +493,8 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("YudiTrackpadMtFrame.c", bld)
         self.assertIn("YudiTrackpadMtFrame.o", bld)
         self.assertIn("YudiKeyboardCover.cpp", bld)
-        self.assertIn("#define WN8030_TOUCHPAD_X_MAX 2600u", bld)
-        self.assertIn("#define WN8030_TOUCHPAD_Y_MAX 1625u", bld)
+        self.assertIn("#define WN8030_TOUCHPAD_X_MAX 2880u", bld)
+        self.assertIn("#define WN8030_TOUCHPAD_Y_MAX 1800u", bld)
 
         # Compile and run real C unit test against YudiTrackpadMtFrame.c + FairPlayIdentity.h MAC derivation
         with tempfile.TemporaryDirectory() as td:
@@ -504,8 +504,8 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                 "#define WN8030_TOUCHPAD_ID 0x19u\n"
                 "#define WN8030_TOUCHPAD_REPORT 21u\n"
                 "#define WN8030_TOUCHPAD_FINGERS 3u\n"
-                "#define WN8030_TOUCHPAD_X_MAX 2600u\n"
-                "#define WN8030_TOUCHPAD_Y_MAX 1625u\n"
+                "#define WN8030_TOUCHPAD_X_MAX 2880u\n"
+                "#define WN8030_TOUCHPAD_Y_MAX 1800u\n"
                 "#define WN8030_POINTER_GAP_MS 200u\n"
                 "#define WN8030_GAP_BUCKETS 8u\n"
                 "#endif\n",
@@ -547,7 +547,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                     memset(&st, 0, sizeof st);
                     struct yudi_mt_batch out;
 
-                    /* 1. Single finger at corners verifies exact 104.00 x 65.00 mm (2600 x 1625) bounds */
+                    /* 1. Single finger at corners verifies exact 104.00 x 65.00 mm (2880 x 1800) bounds */
                     uint8_t p1[21] = {0}; p1[0] = 0x19; p1[20] = 1;
                     set_finger(p1, 0, 1, 0, 0);
                     assert(yudi_mt_report(&st, p1, 100, &out) == 1);
@@ -559,9 +559,9 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                     assert(rx == -2600 && ry == -2500);
                     assert(((c0[3] >> 5) & 7u) == 3u); /* touching start */
 
-                    /* Move to max corner (2600, 1625) -> (+2600, +750) */
+                    /* Move to max corner (2880, 1800) -> (+2600, +750) */
                     memset(p1, 0, sizeof p1); p1[0] = 0x19; p1[20] = 1;
-                    set_finger(p1, 0, 1, 2600, 1625);
+                    set_finger(p1, 0, 1, 2880, 1800);
                     assert(yudi_mt_report(&st, p1, 108, &out) == 1);
                     assert(out.length[0] == 4 + 9);
                     c0 = out.data[0] + 4;
@@ -576,7 +576,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                     assert(out.length[0] == 4 + 9 && ((out.data[0][4 + 3] >> 5) & 7u) == 7u);
                     assert(out.length[1] == 4);
 
-                    /* 3. Hybrid split 4-finger gesture (packet 1 has count=4 + 3 fingers, packet 2 has count=0 + 1 finger) */
+                    /* 3. Hybrid split 4-finger gesture unpacked from concatenated len=74 frame (same now_ms=200) */
                     uint8_t h1[21] = {0}; h1[0] = 0x19; h1[20] = 4;
                     set_finger(h1, 0, 1, 500, 500);
                     set_finger(h1, 1, 2, 1000, 500);
@@ -584,7 +584,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                     assert(yudi_mt_report(&st, h1, 200, &out) == 0); /* staged, awaiting continuation */
                     uint8_t h2[21] = {0}; h2[0] = 0x19; h2[20] = 0;
                     set_finger(h2, 0, 4, 2000, 500);
-                    assert(yudi_mt_report(&st, h2, 202, &out) == 1);
+                    assert(yudi_mt_report(&st, h2, 200, &out) == 1);
                     assert(out.length[0] == 4 + 4 * 9);
                     assert(st.fingers_down == 4 && st.wide == 1 && st.max_fingers == 4);
 

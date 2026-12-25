@@ -42,6 +42,11 @@ class TestWave4Turbo(unittest.TestCase):
             CF_REPLS,
         )
         self.assertTrue(any("if (boost) want = nonTurboMax;" in new for _, new in CF_REPLS))
+        # Stage 94: MM0 (MNOC_HF Display BCM @ 0x50030) max vote 0x3fff (16383) + writes[24] capacity
+        self.assertTrue(any('findCmdDbBcm(dbVa, kCmdDbSize, "MM0", gMemBcm.mm0)' in new for _, new in CF_REPLS))
+        self.assertTrue(any("mm0Vote = 0x3fffu;" in new for _, new in CF_REPLS))
+        self.assertTrue(any("QcomRpmhWrite writes[24];" in new for _, new in CF_REPLS))
+        self.assertTrue(any("mm0_vote=%u" in new for _, new in CF_REPLS))
 
     def test_wifi_turbo_ring_pool_and_mrrs(self) -> None:
         ath = (ROOT / "scripts" / "build-yudi-ath11k.py").read_text(encoding="utf-8")
@@ -121,13 +126,10 @@ class TestWave4Turbo(unittest.TestCase):
         ):
             self.assertIn(must_disable_job, jobs)
         for must_disable_agent in (
-            "com.apple.BiomeAgent",
             "com.apple.visualintelligenced",
-            "com.apple.accessibility.axassetsd",
             "com.apple.telephonyutilities.callservicesd",
             "com.apple.geod",
             "com.apple.StorageManagement.Service",
-            "com.apple.AccessibilityUIServer",
             "com.apple.spindump_agent",
             "com.apple.ReportCrash",
         ):
@@ -140,7 +142,7 @@ class TestWave4Turbo(unittest.TestCase):
         self.assertLess(sum(len(f"<key>{l}</key><true/>") for l in agents) + 300, 16384)
         self.assertLess(len(",".join(agents)), 8192)
 
-        # Protected daily-use services MUST NEVER be disabled (includes Launchpad/Spotlight!)
+        # Protected daily-use services MUST NEVER be disabled (includes Launchpad/Spotlight & Virtual Keyboard!)
         protected = {
             "com.apple.akd",
             "com.apple.cdpd",
@@ -169,9 +171,31 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.corespotlightd",
             "com.apple.campo",
             "com.apple.CampoRemoteService",
+            "com.apple.BiomeAgent",
+            "com.apple.spotlightknowledged",
+            "com.apple.spotlightknowledged.updater",
+            "com.apple.spotlightknowledged.importer",
+            "com.apple.hybridsearchd",
+            "com.apple.AssistiveControl",
+            "com.apple.AccessibilityUIServer",
+            "com.apple.accessibility.AXVisualSupportAgent",
+            "com.apple.AccessibilityVisualsAgent",
+            "com.apple.accessibility.axassetsd",
         }
         disabled_all = set(jobs) | set(agents)
         self.assertEqual(protected & disabled_all, set())
+        enabled_agents = set(x for x in _extract_c_string(src, "macos_enabled_agents").split(",") if x)
+        for must_enable in (
+            "com.apple.corespotlightd",
+            "com.apple.campo",
+            "com.apple.CampoRemoteService",
+            "com.apple.BiomeAgent",
+            "com.apple.spotlightknowledged",
+            "com.apple.AssistiveControl",
+            "com.apple.AccessibilityUIServer",
+        ):
+            self.assertIn(must_enable, enabled_agents)
+        self.assertIn("/private/var/db/.unixnu-spotlight-enable", src)
         self.assertIn("launchd_job_list_enable(launchd_text,launchd_cap,macos_enabled_agents)", src)
 
     def test_stage90_backlight_esd_and_trackpad_fixes(self) -> None:

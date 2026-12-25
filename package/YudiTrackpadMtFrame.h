@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Native Apple Multitouch trackpad framing (MTCompactV7, report ID 0x31) for
  * Xiaomi Pad 6 Max 14 (yudi) Nanosic 803 magnetic keyboard cover touchpad
- * (measured raw 2600 x 1625 counts, isotropic 25 counts/mm -> 104.00 x 65.00 mm).
+ * (measured raw 2880 x 1800 counts, exact 16:10 -> 104.00 x 65.00 mm surface).
  */
 #ifndef YUDI_TRACKPAD_MT_FRAME_H
 #define YUDI_TRACKPAD_MT_FRAME_H
@@ -20,8 +20,8 @@ extern "C" {
 #define YUDI_MT_MAX_OUT          3u
 #define YUDI_MT_JUMP_COUNTS      300
 #define YUDI_MT_STAGE_TIMEOUT_MS 25u
-#define YUDI_TP_X_MAX            2600u
-#define YUDI_TP_Y_MAX            1625u
+#define YUDI_TP_X_MAX            2880u
+#define YUDI_TP_Y_MAX            1800u
 
 /* Physical surface dimensions for yudi Nanosic 803 touchpad (hundredths of mm):
  * 104.00 mm x 65.00 mm (16:10 isotropic at 25 counts/mm) -> X in [-5200, +5200],
