@@ -38,7 +38,6 @@
 #include <stdarg.h>
 #include <string.h>
 #include "AppsSmmuLock.h"
-#include "FairPlayIdentity.h"
 #include "YudiWifiInputs.h"
 
 extern "C" {
@@ -58,6 +57,7 @@ unsigned int pmap_cache_attributes(ppnum_t);
 kern_return_t clear_wait(thread_t, wait_result_t);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 int yudi_modem_read_file(const char *relpath, uint8_t **data, size_t *size) __attribute__((weak_import));
+void sheng_fp_wifi_mac(uint64_t chip, uint8_t out[6]);
 #if defined(YUDI_WIFI_ATH11K_LINKED) && YUDI_WIFI_ATH11K_LINKED
 int nw_wifi_firmware_error(void);
 void native_wifi_net_static_init(void) __asm__("__GLOBAL__sub_I_WifiNet.cpp");
@@ -1166,7 +1166,7 @@ void wifiWorker(void *arg, wait_result_t) {
                             memcpy(&chip, val, sizeof(chip));
                         }
                         if (!chip) chip = 0x5955444932364335ULL;
-                        sheng_fp_wifi_mac_from_chip_id(chip, st.mac);
+                        sheng_fp_wifi_mac(chip, st.mac);
                     }
                     // Keep IODeviceTree:/chosen/mac-address-wifi0 (and /arm-io/wlan/local-mac-address)
                     // synced to en0's exact MAC so Apple ID Absinthe signing never hits -44006.

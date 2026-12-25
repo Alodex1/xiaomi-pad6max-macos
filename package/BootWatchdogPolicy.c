@@ -324,7 +324,7 @@ static void launchd_lists_prepare(proc_t p,uint64_t scratch) {
  printf("sheng launchd list: view %d, %d labels added\n",error,added);
  if(!error) {
   sheng_launchd_view_labels=added;
-  if(agent_jobs[0] || macos_enabled_agents[0])launchd_user_lists(p,scratch,agent_jobs,launchd_text,LAUNCHD_TEXT_CAP);
+  launchd_user_lists(p,scratch,agent_jobs,launchd_text,LAUNCHD_TEXT_CAP);
   __atomic_store_n(&launchd_view_pending,1,__ATOMIC_RELEASE);
  }
  kfree_data(launchd_text,LAUNCHD_TEXT_CAP);

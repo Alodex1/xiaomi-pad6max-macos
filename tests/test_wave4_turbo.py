@@ -199,7 +199,7 @@ class TestWave4Turbo(unittest.TestCase):
 
         wifi_cpp = (ROOT / "package" / "YudiWifiPlatform.cpp").read_text(encoding="utf-8")
         self.assertIn("mac-address-wifi0", wifi_cpp)
-        self.assertIn("sheng_fp_wifi_mac_from_chip_id", wifi_cpp)
+        self.assertIn("sheng_fp_wifi_mac(", wifi_cpp)
         self.assertNotIn("0x6a, 0x14, 0xc6, 0x18, 0xf8, 0xbd", wifi_cpp)
 
         mt_h = (ROOT / "package" / "YudiTrackpadMtFrame.h").read_text(encoding="utf-8")

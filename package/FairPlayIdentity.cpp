@@ -131,6 +131,11 @@ OSData *answer(enum sheng_fp_answer kind)
 // Apple Silicon Mac. Uses OSSymbol lookup so unixnu_dt_property_fallback (which
 // intercepts getProperty(const char *)) cannot mask an absent registry property.
 // unique-device-id and product-id remain strictly FairPlayIOKit-only.
+extern "C" void sheng_fp_wifi_mac(uint64_t chip, uint8_t out[6])
+{
+    sheng_fp_wifi_mac_from_chip_id(chip, out);
+}
+
 extern "C" void sheng_fp_publish_platform_properties(void)
 {
     if (!enabled() || !platformSerialEnabled()) {
