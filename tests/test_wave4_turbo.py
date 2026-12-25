@@ -179,6 +179,7 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.CampoRemoteService",
             "com.apple.BiomeAgent",
             "com.apple.spotlightknowledged",
+            "com.apple.spotlightknowledged.importer",
             "com.apple.hybridsearchd",
             "com.apple.AssistiveControl",
             "com.apple.AccessibilityUIServer",

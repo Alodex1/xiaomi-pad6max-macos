@@ -134,7 +134,7 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.SoftwareUpdateNotificationManager,com.apple.icloud.searchpartyuseragent,"
  "com.apple.geod,com.apple.geodMachServiceBridge,com.apple.geoanalyticsd,"
  "com.apple.CoreLocationAgent,com.apple.knowledge-agent,com.apple.knowledgeconstructiond,"
- "com.apple.spotlightknowledged.updater,com.apple.spotlightknowledged.importer,"
+ "com.apple.spotlightknowledged.updater,"
  "com.apple.analyticsagent,com.apple.inputanalyticsd,"
  "com.apple.AMPLibraryAgent,com.apple.newsd,com.apple.peopled,com.apple.studentd,"
  "com.apple.triald,com.apple.routined,com.apple.tipsd,"
@@ -150,7 +150,7 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
 // on upgrade (macOS 27.3 Apps.app Launchpad, Biome/CascadeSets app donation, & Accessibility Virtual Keyboard).
 static const char macos_enabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.corespotlightd,com.apple.campo,com.apple.CampoRemoteService,"
- "com.apple.BiomeAgent,com.apple.spotlightknowledged,com.apple.hybridsearchd,"
+ "com.apple.BiomeAgent,com.apple.spotlightknowledged,com.apple.spotlightknowledged.importer,com.apple.hybridsearchd,"
  "com.apple.AssistiveControl,com.apple.AccessibilityUIServer,"
  "com.apple.accessibility.AXVisualSupportAgent,com.apple.AccessibilityVisualsAgent,"
  "com.apple.accessibility.axassetsd";
