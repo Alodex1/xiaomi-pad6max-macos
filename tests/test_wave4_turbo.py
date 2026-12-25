@@ -177,8 +177,11 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.corespotlightd",
             "com.apple.campo",
             "com.apple.CampoRemoteService",
+            "com.apple.duetexpertd",
+            "com.apple.intelligenceplatformd",
             "com.apple.BiomeAgent",
             "com.apple.spotlightknowledged",
+            "com.apple.spotlightknowledged.updater",
             "com.apple.spotlightknowledged.importer",
             "com.apple.hybridsearchd",
             "com.apple.AssistiveControl",
@@ -194,8 +197,12 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.corespotlightd",
             "com.apple.campo",
             "com.apple.CampoRemoteService",
+            "com.apple.duetexpertd",
+            "com.apple.intelligenceplatformd",
             "com.apple.BiomeAgent",
             "com.apple.spotlightknowledged",
+            "com.apple.spotlightknowledged.updater",
+            "com.apple.spotlightknowledged.importer",
             "com.apple.AssistiveControl",
             "com.apple.AccessibilityUIServer",
         ):
@@ -210,8 +217,10 @@ class TestWave4Turbo(unittest.TestCase):
 
         esd = (ROOT / "package" / "YudiPanelEsd.cpp").read_text(encoding="utf-8")
         self.assertIn("if (gPanel.enabled >= 2u && yudi_backlight_pwm_read", esd)
-        self.assertIn("IOSleep(500);", esd)
-        self.assertIn("if (++highStreak == 6u)", esd)
+        self.assertIn("IOSleep(50);", esd)
+        self.assertIn("if (highStreak >= 3u)", esd)
+        self.assertIn("if (__atomic_load_n(&gPanel.recovering, __ATOMIC_ACQUIRE) != 0u)", esd)
+        self.assertIn("pulses=%u", esd)
         self.assertIn("curBl < 100", esd)
         self.assertIn("kIntStatW1c", esd)
         self.assertIn("kDsiLaneCtrl  = 0x00acu;", esd)

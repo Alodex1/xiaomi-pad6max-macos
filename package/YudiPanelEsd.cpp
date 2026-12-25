@@ -115,6 +115,8 @@ struct PanelEsdState {
     uint32_t bootLaneCtrl[2] = {};
     uint32_t bootDmaOff0 = 0;
     uint32_t lastEsdMask = 0;
+    uint32_t esdPulses = 0;
+    uint32_t maxStreak = 0;
     uint32_t recovering = 0;
     uint32_t pwmArmed = 0;
     uint32_t lastPwmA = 0;
@@ -336,6 +338,19 @@ int doRecover() {
         off += 7u + dlen;
     }
 
+    // Explicitly lock NT36532E page-0x10 CABC off (0x55 = 0x00, matching yudi-dtbo.dts
+    // mi,mdss-dsi-cabcoff-command) so internal content-adaptive state machines stay disabled.
+    if (rc == 0) {
+        const uint8_t page10[2] = {0xffu, 0x10u};
+        const uint8_t reloadOff[2] = {0xfbu, 0x01u};
+        const uint8_t cabcOff[2] = {0x55u, 0x00u};
+        if (!sendDsiBroadcastCmd(0x39u, page10, sizeof(page10)) ||
+            !sendDsiBroadcastCmd(0x39u, reloadOff, sizeof(reloadOff)) ||
+            !sendDsiBroadcastCmd(0x39u, cabcOff, sizeof(cabcOff))) {
+            rc = -4;
+        }
+    }
+
     // 3b. Pre-latch 128-byte VESA DSC 1.1 PPS (0x0a, per-cascade-chip pic_width = 1440 = 0x05a0,
     //     first_line_bpg_offset = 13), send 0x39 {0x11} Sleep Out (120ms) -> 0x39 {0x29} Display On (20ms),
     //     and re-latch 0x0a PPS once NT36532E TCON SRAM is awake (exact DisplayDxe.efi 0x12518..0x12544 order!).
@@ -372,6 +387,14 @@ int doRecover() {
         if ((s1 & 1u) && (s2 & 1u)) break;
         IOSleep(1);
     }
+    // Wait up to 80ms (~9 frames @ 120Hz) for DSI0 VIDEO_DONE and both NT36532E cascade chips
+    // to lock onto HS DSC video and deassert ESD_ERR (GPIO 20 & GPIO 116 -> 0) before returning,
+    // preventing post-0x29 pre-video ESD transients from leaking into panelEsdWorker.
+    for (unsigned ms = 0; ms < 80u; ++ms) {
+        const bool vidDone = (rd32(gPanel.dsi0.va, kDsiIntCtrl) & (1u << 16)) != 0u;
+        if (vidDone && gpioIn(kPinEsd0) == 0u && gpioIn(kPinEsd1) == 0u) break;
+        IOSleep(1);
+    }
     // Clear transient MDP underrun sticky bits generated while INTF_1/2 were paused/restarting
     if (gPanel.mdp.va) {
         const uint32_t st = rd32(gPanel.mdp.va, kMdpIntrStat);
@@ -406,7 +429,12 @@ void panelEsdWorker(void *, wait_result_t) {
     unsigned pwmRetryCount = 0;
     int32_t prevBl = -1;
     for (;;) {
-        IOSleep(500);
+        IOSleep(50);
+        if (__atomic_load_n(&gPanel.recovering, __ATOMIC_ACQUIRE) != 0u) {
+            highStreak = 0;
+            pwmZeroStreak = 0;
+            continue;
+        }
         const int32_t curBl = (&native_backlight_stats) ? native_backlight_stats[2] : -1;
         const bool sysSleep = (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
         // macOS awake brightness levels are kMinLevel..kMaxLevel (100..2047); curBl==24 is display-sleep floor.
@@ -418,7 +446,7 @@ void panelEsdWorker(void *, wait_result_t) {
             if (yudi_touch_check_alive) yudi_touch_check_alive();
             pwmRetryCount = 0;
             pwmZeroStreak = 0;
-            pwmPollDiv = 1; // Check PWM_OUT on the next tick after wake
+            pwmPollDiv = 19u; // Check PWM_OUT on the next 50ms tick after wake
         }
         prevBl = curBl;
         if (!gPanel.enabled) continue;
@@ -431,14 +459,19 @@ void panelEsdWorker(void *, wait_result_t) {
         const uint32_t e0 = gpioIn(kPinEsd0);
         const uint32_t e1 = gpioIn(kPinEsd1);
         if (e0 || e1) {
+            if (highStreak == 0u) gPanel.esdPulses++;
             gPanel.lastEsdMask = (e1 << 1) | e0;
-            // Require 3.0s (6 x 500ms) sustained ESD pin HIGH to ignore brief TDDI touch/brightness transients
-            // (shortening to 300ms false-triggered doRecover() during normal touch/Apple ID entry).
-            if (++highStreak == 6u) {
+            ++highStreak;
+            if (highStreak > gPanel.maxStreak) gPanel.maxStreak = highStreak;
+            // CSOT m80_42_02_0a NT36532E uses irq_check on GPIO 20 & GPIO 116: when TCON protection trips,
+            // ESD_ERR pulses HIGH for ~0.15s..0.8s before dropping back to 0 once TCON blanks.
+            // 3 x 50ms (100..150ms sustained HIGH) filters sub-100ms electrical spikes while catching
+            // every short NT36532E ESD_ERR fault pulse 20x faster than the old 3.0s debounce.
+            if (highStreak >= 3u) {
                 const int rc = doRecover();
-                IOLog("YudiPanelEsd: recover #%u rc=%d esd=(%u,%u) mask=%u\n",
-                      gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask);
-                IOSleep(3000);
+                IOLog("YudiPanelEsd: recover #%u rc=%d esd=(%u,%u) mask=%u pulses=%u\n",
+                      gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask, gPanel.esdPulses);
+                IOSleep(1500);
                 highStreak = 0;
                 pwmZeroStreak = 0;
             }
@@ -449,7 +482,7 @@ void panelEsdWorker(void *, wait_result_t) {
         // Secondary silent-blackout detector: strictly gated behind panel-esd=2 so under default
         // panel-esd=1, ZERO periodic polledXfer/restoreEngine I2C traffic touches KTZ8866 buses
         // (KTZ8866 BL_CFG1 bit 0 PWM_ENABLE is cleared at boot so CABC PWM_OUT cannot black out LEDs).
-        if (gPanel.enabled >= 2u && yudi_backlight_pwm_read && (++pwmPollDiv >= 2u)) {
+        if (gPanel.enabled >= 2u && yudi_backlight_pwm_read && (++pwmPollDiv >= 20u)) {
             pwmPollDiv = 0;
             uint32_t pa = 0, pb = 0, ca = 0, cb = 0;
             if (yudi_backlight_pwm_read(&pa, &pb, &ca, &cb) == 0) {
@@ -534,8 +567,9 @@ extern "C" size_t yudi_panel_esd_info(char *buf, size_t cap) {
     const uint32_t ic0 = gPanel.dsi0.va ? rd32(gPanel.dsi0.va, kDsiIntCtrl) : 0u;
     const uint32_t mdpSt = gPanel.mdp.va ? rd32(gPanel.mdp.va, kMdpIntrStat) : 0u;
     int n = snprintf(buf, cap,
-        "panel st=%u en=%u esd=(%u,%u) mask=%u rec=%u rc=%d pwm=(%u,%u) arm=%u prec=%u dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x mdp_st=%x dma_pa=%x\r\n",
+        "panel st=%u en=%u esd=(%u,%u) mask=%u pulses=%u max_s=%u rec=%u rc=%d pwm=(%u,%u) arm=%u prec=%u dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x mdp_st=%x dma_pa=%x\r\n",
         gPanel.started, gPanel.enabled, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask,
+        gPanel.esdPulses, gPanel.maxStreak,
         gPanel.recoveries, gPanel.lastRc, gPanel.lastPwmA, gPanel.lastPwmB, gPanel.pwmArmed, gPanel.pwmRecoveries,
         d0c, d0s, d1c, d1s, dm0, ic0,
         gPanel.bootClkCtrl[0], gPanel.bootLaneCtrl[0], mdpSt, static_cast<uint32_t>(kCmdDmaPhys));

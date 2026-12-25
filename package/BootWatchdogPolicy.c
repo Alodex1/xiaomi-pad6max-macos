@@ -100,11 +100,11 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.ReportMemoryException,com.apple.ap.adprivacyd,com.apple.ap.promotedcontentd,"
- "com.apple.intelligenceplatformd,com.apple.intelligenceflowd,com.apple.siriinferenced,"
+ "com.apple.intelligenceflowd,com.apple.siriinferenced,"
  "com.apple.siriknowledged,com.apple.siriactionsd,com.apple.suggestd,com.apple.triald,"
  "com.apple.triald.system,com.apple.SubmitDiagInfo,com.apple.routined,com.apple.homeenergyd,"
  "com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,"
- "com.apple.duetexpertd,com.apple.photoanalysisd,com.apple.mediaanalysisd,"
+ "com.apple.photoanalysisd,com.apple.mediaanalysisd,"
  "com.apple.mlhostd,com.apple.biomesyncd,"
  "com.apple.metadata.mds.spindump,com.apple.icloud.searchpartyd,"
  "com.apple.analyticsd,com.apple.osanalytics.osanalyticshelper,com.apple.wifianalyticsd,"
@@ -115,8 +115,8 @@ static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__c
  "com.apple.AssetCacheLocatorService,com.apple.AssetCache.builtin";
 // Curated macOS per-user bloat LaunchAgents (disabled in disabled.<uid>.plist + RemovableServices,
 // overridable via `disable-agents=0` or `launchctl enable gui/<uid>/<label>`). Keeps Launchpad/Spotlight
-// (campo/CampoRemoteService/corespotlightd/BiomeAgent/spotlightknowledged + mds), Virtual Keyboard
-// (AssistiveControl/AccessibilityUIServer/AXVisualSupportAgent/AccessibilityVisualsAgent/axassetsd),
+// (campo/CampoRemoteService/corespotlightd/duetexpertd/intelligenceplatformd/BiomeAgent/spotlightknowledged* + mds),
+// Virtual Keyboard (AssistiveControl/AccessibilityUIServer/AXVisualSupportAgent/AccessibilityVisualsAgent/axassetsd),
 // Widgets (chronod), Weather, Apple ID (akd/cdpd/accountsd/apsd/secd/cloudd/identityservicesd),
 // App Store, mobileassetd, Trackpad, Wi-Fi, BT & Audio 100% enabled.
 static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
@@ -126,15 +126,14 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.sirittsd,com.apple.siri.context.service,com.apple.SiriTTSTrainingAgent,"
  "com.apple.siriappintentsd,com.apple.siriusergroundingd,"
  "com.apple.visualintelligenced,"
- "com.apple.imageplaygroundd,com.apple.intelligenceplatformd,com.apple.intelligenceflowd,"
+ "com.apple.imageplaygroundd,com.apple.intelligenceflowd,"
  "com.apple.mlhostd,com.apple.biomesyncd,"
- "com.apple.duetexpertd,com.apple.suggestd,com.apple.parsecd,com.apple.homed,"
+ "com.apple.suggestd,com.apple.parsecd,com.apple.homed,"
  "com.apple.homeenergyd,com.apple.heard,com.apple.accessibility.heard,"
  "com.apple.telephonyutilities.callservicesd,com.apple.CommCenter,"
  "com.apple.SoftwareUpdateNotificationManager,com.apple.icloud.searchpartyuseragent,"
  "com.apple.geod,com.apple.geodMachServiceBridge,com.apple.geoanalyticsd,"
  "com.apple.CoreLocationAgent,com.apple.knowledge-agent,com.apple.knowledgeconstructiond,"
- "com.apple.spotlightknowledged.updater,"
  "com.apple.analyticsagent,com.apple.inputanalyticsd,"
  "com.apple.AMPLibraryAgent,com.apple.newsd,com.apple.peopled,com.apple.studentd,"
  "com.apple.triald,com.apple.routined,com.apple.tipsd,"
@@ -147,10 +146,11 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.accessibility.dfrhud,com.apple.accessibility.mediaaccessibilityd,"
  "com.apple.ContainerMigrationService";
 // Per-user LaunchAgents that must be explicitly re-enabled in persisted disabled.<uid>.plist
-// on upgrade (macOS 27.3 Apps.app Launchpad, Biome/CascadeSets app donation, & Accessibility Virtual Keyboard).
+// on upgrade (macOS 27.3 Apps.app/Siri AI Launchpad ATXAppDirectoryClient, Spotlight SKG, Biome/CascadeSets, & Accessibility Virtual Keyboard).
 static const char macos_enabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.corespotlightd,com.apple.campo,com.apple.CampoRemoteService,"
- "com.apple.BiomeAgent,com.apple.spotlightknowledged,com.apple.spotlightknowledged.importer,com.apple.hybridsearchd,"
+ "com.apple.duetexpertd,com.apple.intelligenceplatformd,"
+ "com.apple.BiomeAgent,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.spotlightknowledged.importer,com.apple.hybridsearchd,"
  "com.apple.AssistiveControl,com.apple.AccessibilityUIServer,"
  "com.apple.accessibility.AXVisualSupportAgent,com.apple.AccessibilityVisualsAgent,"
  "com.apple.accessibility.axassetsd";
