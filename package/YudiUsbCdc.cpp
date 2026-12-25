@@ -58,6 +58,8 @@ extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import)
 extern volatile int32_t native_keyboard_touch_range[4] __attribute__((weak_import));
 extern volatile uint8_t native_keyboard_last_frame[16] __attribute__((weak_import));
 extern volatile uint32_t native_keyboard_diag[12] __attribute__((weak_import));
+extern volatile uint32_t native_keyboard_mt_diag[8] __attribute__((weak_import));
+extern volatile uint8_t native_keyboard_tp_multi[36] __attribute__((weak_import));
 extern volatile uint32_t native_dpu_stats[20] __attribute__((weak_import));
 extern volatile uint32_t native_dpu_pipes[54] __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
@@ -728,6 +730,22 @@ static void handleConsoleCmd(const char *cmd) {
                      native_keyboard_diag[0], native_keyboard_diag[1], native_keyboard_diag[2], native_keyboard_diag[3],
                      native_keyboard_diag[4], native_keyboard_diag[5], native_keyboard_diag[6], native_keyboard_diag[7],
                      native_keyboard_diag[8], native_keyboard_diag[9], native_keyboard_diag[10], native_keyboard_diag[11]);
+            conPrint(buf);
+        }
+        if (&native_keyboard_mt_diag) {
+            snprintf(buf, sizeof(buf),
+                     "kbd_mt rep=%u sent=%u wide=%u single_w=%u max_f=%u len=%u down=%u rst=%u\r\n",
+                     native_keyboard_mt_diag[0], native_keyboard_mt_diag[1], native_keyboard_mt_diag[2],
+                     native_keyboard_mt_diag[7], native_keyboard_mt_diag[3], native_keyboard_mt_diag[4],
+                     native_keyboard_mt_diag[5], native_keyboard_mt_diag[6]);
+            conPrint(buf);
+        }
+        if (&native_keyboard_tp_multi && native_keyboard_tp_multi[0]) {
+            int pos = snprintf(buf, sizeof(buf), "kbd_tp_multi len=%u:", native_keyboard_tp_multi[0]);
+            for (unsigned i = 1u; i < 36u && pos < (int)sizeof(buf) - 5; ++i) {
+                pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos, " %02x", native_keyboard_tp_multi[i]);
+            }
+            snprintf(buf + pos, sizeof(buf) - (size_t)pos, "\r\n");
             conPrint(buf);
         }
     } else if (!strcmp(cmd, "dpu")) {

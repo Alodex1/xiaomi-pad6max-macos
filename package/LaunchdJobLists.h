@@ -64,3 +64,47 @@ static inline int launchd_job_list_add(char *text, size_t capacity, const char *
 	}
 	return added;
 }
+
+// Flips any existing `<key>label</key><true/>` (with optional whitespace between `</key>` and `<true/>`)
+// to `<false/>` so persisted per-user `disabled.<uid>.plist` files self-heal on upgrade when a service is
+// removed from `macos_disabled_agents`. Returns the number of entries changed, or -2 when capacity is too small.
+static inline int launchd_job_list_enable(char *text, size_t capacity, const char *labels)
+{
+	static const char head[] = "<key>", tail[] = "</key>";
+	static const char old_val[] = "<true/>", new_val[] = "<false/>";
+	size_t length = strlen(text);
+	int changed = 0;
+
+	for (const char *label = labels; label && *label;) {
+		const char *end = label;
+		while (*end && *end != ',') {
+			++end;
+		}
+		const size_t size = (size_t)(end - label);
+		if (size > 0) {
+			for (char *key = text; (key = strnstr(key, head, length - (size_t)(key - text))) != NULL;) {
+				key += sizeof(head) - 1;
+				if (!strncmp(key, label, size) && !strncmp(key + size, tail, sizeof(tail) - 1)) {
+					char *val = key + size + sizeof(tail) - 1;
+					while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') {
+						++val;
+					}
+					if (!strncmp(val, old_val, sizeof(old_val) - 1)) {
+						const size_t grow = (sizeof(new_val) - 1) - (sizeof(old_val) - 1);
+						if (length + grow >= capacity) {
+							return -2;
+						}
+						memmove(val + sizeof(new_val) - 1, val + sizeof(old_val) - 1,
+						        length - (size_t)(val - text) - (sizeof(old_val) - 1) + 1);
+						memcpy(val, new_val, sizeof(new_val) - 1);
+						length += grow;
+						++changed;
+					}
+					break;
+				}
+			}
+		}
+		label = *end ? end + 1 : end;
+	}
+	return changed;
+}

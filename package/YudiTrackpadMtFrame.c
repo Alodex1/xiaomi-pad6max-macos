@@ -36,10 +36,10 @@ static void mt_pack_header(uint8_t out[4], uint8_t button, uint32_t ts21)
 
 static void mt_pack_contact(uint8_t c[9], uint16_t x, uint16_t y, uint8_t cstate, uint8_t pressure, uint8_t slot_id)
 {
-    const uint32_t cx = x > WN8030_TOUCHPAD_X_MAX ? WN8030_TOUCHPAD_X_MAX : x;
-    const uint32_t cy = y > WN8030_TOUCHPAD_Y_MAX ? WN8030_TOUCHPAD_Y_MAX : y;
-    const int32_t raw_x = (int32_t)((cx * YUDI_MT_SPAN_X + (WN8030_TOUCHPAD_X_MAX / 2u)) / WN8030_TOUCHPAD_X_MAX) - YUDI_MT_HALF_X;
-    const int32_t raw_y = (int32_t)((cy * YUDI_MT_SPAN_Y + (WN8030_TOUCHPAD_Y_MAX / 2u)) / WN8030_TOUCHPAD_Y_MAX) - 2500;
+    const uint32_t cx = x > YUDI_TP_X_MAX ? YUDI_TP_X_MAX : x;
+    const uint32_t cy = y > YUDI_TP_Y_MAX ? YUDI_TP_Y_MAX : y;
+    const int32_t raw_x = (int32_t)((cx * YUDI_MT_SPAN_X + (YUDI_TP_X_MAX / 2u)) / YUDI_TP_X_MAX) - YUDI_MT_HALF_X;
+    const int32_t raw_y = (int32_t)((cy * YUDI_MT_SPAN_Y + (YUDI_TP_Y_MAX / 2u)) / YUDI_TP_Y_MAX) - 2500;
     const uint32_t ux = (uint32_t)raw_x & 0x1fffu;
     const uint32_t uy = (uint32_t)raw_y & 0x1fffu;
     c[0] = (uint8_t)(ux & 0xffu);
@@ -161,6 +161,7 @@ static void mt_commit_frame(struct yudi_mt *state, const struct yudi_mt_finger *
         if (state->slots[s].active) ++active_now;
     }
     state->fingers_down = (uint8_t)active_now;
+    if (active_now > state->max_fingers) state->max_fingers = (uint8_t)active_now;
 
     if (nrecords == 0 && button == state->buttons) return;
     state->buttons = button;
@@ -185,25 +186,32 @@ static void mt_commit_frame(struct yudi_mt *state, const struct yudi_mt_finger *
     }
 }
 
-unsigned yudi_mt_report(struct yudi_mt *state, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT],
-                        uint32_t now_ms, struct yudi_mt_batch *out)
+unsigned yudi_mt_report_len(struct yudi_mt *state, const uint8_t *touchpad, uint32_t length,
+                            uint32_t now_ms, struct yudi_mt_batch *out)
 {
     if (!out) return 0;
     out->count = 0;
-    if (!state || !touchpad || touchpad[0] != WN8030_TOUCHPAD_ID) return 0;
+    if (!state || !touchpad || length < WN8030_TOUCHPAD_REPORT || touchpad[0] != WN8030_TOUCHPAD_ID) return 0;
+    if (((length - 3u) % 6u) != 0u) return 0;
+
+    uint32_t nslots = (length - 3u) / 6u;
+    if (nslots > YUDI_MT_MAX_FINGERS) nslots = YUDI_MT_MAX_FINGERS;
 
     ++state->reports;
+    state->last_len = (uint16_t)length;
     const uint8_t raw_buttons = touchpad[1];
-    const uint8_t count = touchpad[WN8030_TOUCHPAD_REPORT - 1];
-    if (count > WN8030_TOUCHPAD_FINGERS) ++state->wide;
+    const uint8_t count = touchpad[length - 1u];
 
-    struct yudi_mt_finger pkt[WN8030_TOUCHPAD_FINGERS];
+    struct yudi_mt_finger pkt[YUDI_MT_MAX_FINGERS];
     uint8_t pkt_n = 0;
-    for (uint32_t f = 0; f < WN8030_TOUCHPAD_FINGERS; ++f) {
+    for (uint32_t f = 0; f < nslots; ++f) {
         const uint8_t *p = touchpad + 2 + 6 * f;
         if (!(p[0] & 1u)) continue;
         mt_stage_add(pkt, &pkt_n, p[1], (uint16_t)(p[2] | p[3] << 8), (uint16_t)(p[4] | p[5] << 8));
     }
+
+    if (count > WN8030_TOUCHPAD_FINGERS || pkt_n > WN8030_TOUCHPAD_FINGERS) ++state->wide;
+    if (nslots > WN8030_TOUCHPAD_FINGERS && pkt_n > WN8030_TOUCHPAD_FINGERS) ++state->single_wide;
 
     if (state->staged_packets_left > 0) {
         if (count == 0 && pkt_n > 0 && now_ms - state->staged_at_ms <= YUDI_MT_STAGE_TIMEOUT_MS) {
@@ -227,7 +235,7 @@ unsigned yudi_mt_report(struct yudi_mt *state, const uint8_t touchpad[WN8030_TOU
 
     if (count == 0 && pkt_n > 0) return out->count;
 
-    if (count > WN8030_TOUCHPAD_FINGERS && pkt_n > 0) {
+    if (count > nslots && pkt_n > 0) {
         const uint8_t capped = count > YUDI_MT_MAX_FINGERS ? YUDI_MT_MAX_FINGERS : count;
         state->staged_count = 0;
         for (uint8_t i = 0; i < pkt_n; ++i) {
@@ -235,10 +243,16 @@ unsigned yudi_mt_report(struct yudi_mt *state, const uint8_t touchpad[WN8030_TOU
         }
         state->staged_buttons = raw_buttons;
         state->staged_at_ms = now_ms;
-        state->staged_packets_left = (uint8_t)((capped - 1u) / WN8030_TOUCHPAD_FINGERS);
+        state->staged_packets_left = (uint8_t)((capped - 1u) / nslots);
         return out->count;
     }
 
     mt_commit_frame(state, pkt, pkt_n, raw_buttons, now_ms, out);
     return out->count;
+}
+
+unsigned yudi_mt_report(struct yudi_mt *state, const uint8_t touchpad[WN8030_TOUCHPAD_REPORT],
+                        uint32_t now_ms, struct yudi_mt_batch *out)
+{
+    return yudi_mt_report_len(state, touchpad, WN8030_TOUCHPAD_REPORT, now_ms, out);
 }

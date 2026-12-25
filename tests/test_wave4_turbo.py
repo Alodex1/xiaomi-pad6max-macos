@@ -113,7 +113,6 @@ class TestWave4Turbo(unittest.TestCase):
         # Key Wave 4 & 5 bloat targets are disabled
         for must_disable_job in (
             "com.apple.mlhostd",
-            "com.apple.metadata.mds",
             "com.apple.prngseedd",
             "com.apple.installandsetup.systemmigrationd",
             "com.apple.spindump",
@@ -122,7 +121,6 @@ class TestWave4Turbo(unittest.TestCase):
         ):
             self.assertIn(must_disable_job, jobs)
         for must_disable_agent in (
-            "com.apple.campo",
             "com.apple.BiomeAgent",
             "com.apple.visualintelligenced",
             "com.apple.accessibility.axassetsd",
@@ -142,7 +140,7 @@ class TestWave4Turbo(unittest.TestCase):
         self.assertLess(sum(len(f"<key>{l}</key><true/>") for l in agents) + 300, 16384)
         self.assertLess(len(",".join(agents)), 8192)
 
-        # Protected daily-use services MUST NEVER be disabled
+        # Protected daily-use services MUST NEVER be disabled (includes Launchpad/Spotlight!)
         protected = {
             "com.apple.akd",
             "com.apple.cdpd",
@@ -165,9 +163,16 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.cloudphotod",
             "com.apple.CloudPhotosConfiguration",
             "com.apple.softwareupdated",
+            "com.apple.metadata.mds",
+            "com.apple.metadata.mds.index",
+            "com.apple.metadata.mds.scan",
+            "com.apple.corespotlightd",
+            "com.apple.campo",
+            "com.apple.CampoRemoteService",
         }
         disabled_all = set(jobs) | set(agents)
         self.assertEqual(protected & disabled_all, set())
+        self.assertIn("launchd_job_list_enable(launchd_text,launchd_cap,macos_enabled_agents)", src)
 
     def test_stage90_backlight_esd_and_trackpad_fixes(self) -> None:
         bl = (ROOT / "scripts" / "yudi_patches" / "backlight.py").read_text(encoding="utf-8")
@@ -176,11 +181,26 @@ class TestWave4Turbo(unittest.TestCase):
 
         esd = (ROOT / "package" / "YudiPanelEsd.cpp").read_text(encoding="utf-8")
         self.assertIn("if (gPanel.enabled >= 2u && yudi_backlight_pwm_read", esd)
+        self.assertIn("IOSleep(100);", esd)
+        self.assertIn("if (++highStreak == 2u)", esd)
+        self.assertIn("kIntStatW1c", esd)
+        self.assertIn("cabcOff", esd)
 
         kb = (ROOT / "scripts" / "yudi_patches" / "keyboard.py").read_text(encoding="utf-8")
         self.assertIn("unsigned khz = 400, backlight = 0;", kb)
         self.assertIn("IODelay(40)", kb)
         self.assertIn("IOSleep(active ? 1 : 5)", kb)
+        self.assertIn("native_keyboard_tp_multi", kb)
+        self.assertIn("pinHigh && highDrain < 4u", kb)
+
+        fp_cpp = (ROOT / "package" / "FairPlayIdentity.cpp").read_text(encoding="utf-8")
+        self.assertIn("mac-address-wifi0", fp_cpp)
+        self.assertIn("sheng_fp_wifi_mac_from_chip_id", fp_cpp)
+
+        wifi_cpp = (ROOT / "package" / "YudiWifiPlatform.cpp").read_text(encoding="utf-8")
+        self.assertIn("mac-address-wifi0", wifi_cpp)
+        self.assertIn("sheng_fp_wifi_mac_from_chip_id", wifi_cpp)
+        self.assertNotIn("0x6a, 0x14, 0xc6, 0x18, 0xf8, 0xbd", wifi_cpp)
 
         mt_h = (ROOT / "package" / "YudiTrackpadMtFrame.h").read_text(encoding="utf-8")
         self.assertIn("#define YUDI_MT_STAGE_TIMEOUT_MS 25u", mt_h)

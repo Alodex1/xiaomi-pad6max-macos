@@ -56,6 +56,22 @@ int main(void) {{
     strcpy(small, "<dict></dict>");
     assert(launchd_job_list_add(small, sizeof(small), NULL, "com.apple.very.long.label.name") == -2);
 
+    // Self-heal upgrade: flip both compact and pretty-printed <true/> entries back to <false/>
+    strcpy(buf,
+        "<plist><dict>"
+        "<key>com.apple.campo</key><true/>"
+        "<key>com.apple.CampoRemoteService</key>\\n\\t<true/>"
+        "<key>com.apple.corespotlightd</key><false/>"
+        "<key>com.apple.Siri.agent</key><true/>"
+        "</dict></plist>");
+    n = launchd_job_list_enable(buf, sizeof(buf),
+                                "com.apple.corespotlightd,com.apple.campo,com.apple.CampoRemoteService");
+    assert(n == 2);
+    assert(strstr(buf, "<key>com.apple.campo</key><false/>") != NULL);
+    assert(strstr(buf, "<key>com.apple.CampoRemoteService</key>\\n\\t<false/>") != NULL);
+    assert(strstr(buf, "<key>com.apple.corespotlightd</key><false/>") != NULL);
+    assert(strstr(buf, "<key>com.apple.Siri.agent</key><true/>") != NULL);
+
     printf("LAUNCHD_JOB_LISTS_OK\\n");
     return 0;
 }}

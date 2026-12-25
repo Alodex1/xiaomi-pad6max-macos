@@ -72,6 +72,8 @@ constexpr uint32_t kDmaEmbedded  = (1u << 28);
 constexpr uint32_t kDmaBroadcast = (1u << 31);
 constexpr uint32_t kIntDmaDone   = (1u << 0);
 constexpr uint32_t kIntDmaMask   = (1u << 1);
+constexpr uint32_t kIntStatW1c   = (1u << 0) | (1u << 8) | (1u << 10) | (1u << 12) |
+                                   (1u << 16) | (1u << 20) | (1u << 24);
 
 struct MmioWin {
     IOMemoryDescriptor *desc = nullptr;
@@ -227,7 +229,15 @@ void dsiRestoreVideoMode() {
         const uint32_t ctrl = gPanel.bootCtrl[i];
         wr32(dsis[i], kDsiCtrl, ctrl & ~(kCtrlEn | kCtrlVidEn | kCtrlCmdEn));
     }
-    IODelay(50);
+    // Soft-reset DSI0/DSI1 FSMs and clear sticky W1C status bits before re-entering video mode
+    // so CMD/VID contention (DSI_STATUS bit 13 = 0x2000) and INT_CTRL sticky status do not linger.
+    for (unsigned i = 0; i < 2; ++i) wr32(dsis[i], kDsiReset, 1u);
+    IOSleep(1);
+    for (unsigned i = 0; i < 2; ++i) {
+        wr32(dsis[i], kDsiReset, 0u);
+        const uint32_t ic = rd32(dsis[i], kDsiIntCtrl);
+        wr32(dsis[i], kDsiIntCtrl, (ic & ~kIntDmaMask) | kIntStatW1c);
+    }
     // Restore slave (DSI1) before master (DSI0)
     for (int i = 1; i >= 0; --i) {
         if (gPanel.bootClkCtrl[i]) wr32(dsis[i], kDsiClkCtrl, gPanel.bootClkCtrl[i]);
@@ -312,14 +322,25 @@ int doRecover() {
         rc = -5;
     }
 
-    // 3c. Send MIPI DCS 0x11 (EXIT_SLEEP_MODE, 120ms) -> 0x29 (SET_DISPLAY_ON, 20ms) as proper DCS short writes
+    // 3c. Disable NT36532E CABC (stock yudi-dtbo.dts mi,mdss-dsi-cabcoff-command) before Sleep Out
+    // so content-adaptive PWM modulation stays off across panel recoveries.
+    if (rc == 0) {
+        const uint8_t page10[2] = {0xffu, 0x10u};
+        const uint8_t reloadOff[2] = {0xfbu, 0x01u};
+        const uint8_t cabcOff[2] = {0x55u, 0x00u};
+        (void)sendDsiBroadcastCmd(0x15u, page10, sizeof(page10));
+        (void)sendDsiBroadcastCmd(0x15u, reloadOff, sizeof(reloadOff));
+        (void)sendDsiBroadcastCmd(0x15u, cabcOff, sizeof(cabcOff));
+    }
+
+    // 3d. Send MIPI DCS 0x11 (EXIT_SLEEP_MODE, stock 100ms) -> 0x29 (SET_DISPLAY_ON, stock 20ms)
     if (rc == 0) {
         const uint8_t sleepOut[1] = {0x11u};
         const uint8_t dispOn[1] = {0x29u};
         if (!sendDsiBroadcastCmd(0x05u, sleepOut, 1u)) {
             rc = -6;
         } else {
-            IOSleep(120);
+            IOSleep(100);
             if (!sendDsiBroadcastCmd(0x05u, dispOn, 1u)) rc = -7;
             else IOSleep(20);
         }
@@ -358,17 +379,18 @@ void panelEsdWorker(void *, wait_result_t) {
     unsigned pwmRetryCount = 0;
     int32_t prevBl = -1;
     for (;;) {
-        IOSleep(500);
+        IOSleep(100);
         const int32_t curBl = (&native_backlight_stats) ? native_backlight_stats[2] : -1;
         const bool sysSleep = (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
-        const bool asleep = sysSleep || (curBl == 0) || (curBl > 0 && curBl < 100) ||
+        // backlight.py awake floor is 24; only suppress ESD recovery below 20 or during explicit sleep
+        const bool asleep = sysSleep || (curBl == 0) || (curBl > 0 && curBl < 20) ||
                             (yudi_backlight_is_asleep && yudi_backlight_is_asleep() != 0);
         // Detect display wake (backlight 0 -> >0) and verify NT36532 touch firmware survived sleep
         if (prevBl == 0 && curBl > 0) {
             if (yudi_touch_check_alive) yudi_touch_check_alive();
             pwmRetryCount = 0;
             pwmZeroStreak = 0;
-            pwmPollDiv = 1; // Check PWM_OUT on the very next tick after wake
+            pwmPollDiv = 9; // Check PWM_OUT on the next 100ms tick after wake
         }
         prevBl = curBl;
         if (!gPanel.enabled) continue;
@@ -382,12 +404,13 @@ void panelEsdWorker(void *, wait_result_t) {
         const uint32_t e1 = gpioIn(kPinEsd1);
         if (e0 || e1) {
             gPanel.lastEsdMask = (e1 << 1) | e0;
-            // Require 3.0s (6 x 500ms) sustained ESD pin HIGH to ignore brief brightness/touch transients
-            if (++highStreak == 6u) {
+            // Require 200ms (2 x 100ms) sustained ESD pin HIGH: filters sub-100ms transients while
+            // recovering real NT36532E ESD latches ~10x faster (~0.35s instead of 3.2s blackout).
+            if (++highStreak == 2u) {
                 const int rc = doRecover();
                 IOLog("YudiPanelEsd: recover #%u rc=%d esd=(%u,%u) mask=%u\n",
                       gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask);
-                IOSleep(3000);
+                IOSleep(2000);
                 highStreak = 0;
                 pwmZeroStreak = 0;
             }
@@ -398,7 +421,7 @@ void panelEsdWorker(void *, wait_result_t) {
         // Secondary silent-blackout detector: strictly gated behind panel-esd=2 so under default
         // panel-esd=1, ZERO periodic polledXfer/restoreEngine I2C traffic touches KTZ8866 buses
         // (KTZ8866 BL_CFG1 bit 0 PWM_ENABLE is cleared at boot so CABC PWM_OUT cannot black out LEDs).
-        if (gPanel.enabled >= 2u && yudi_backlight_pwm_read && (++pwmPollDiv >= 2u)) {
+        if (gPanel.enabled >= 2u && yudi_backlight_pwm_read && (++pwmPollDiv >= 10u)) {
             pwmPollDiv = 0;
             uint32_t pa = 0, pb = 0, ca = 0, cb = 0;
             if (yudi_backlight_pwm_read(&pa, &pb, &ca, &cb) == 0) {

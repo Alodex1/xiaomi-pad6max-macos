@@ -106,7 +106,6 @@ static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__c
  "com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,"
  "com.apple.duetexpertd,com.apple.photoanalysisd,com.apple.mediaanalysisd,"
  "com.apple.mlhostd,com.apple.biomesyncd,"
- "com.apple.metadata.mds,com.apple.metadata.mds.index,com.apple.metadata.mds.scan,"
  "com.apple.metadata.mds.spindump,com.apple.icloud.searchpartyd,"
  "com.apple.analyticsd,com.apple.osanalytics.osanalyticshelper,com.apple.wifianalyticsd,"
  "com.apple.memoryanalyticsd,com.apple.audioanalyticsd,com.apple.ecosystemanalyticsd,"
@@ -115,18 +114,18 @@ static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__c
  "com.apple.spindump,com.apple.ReportCrash.Root,com.apple.remotemanagementd,"
  "com.apple.AssetCacheLocatorService,com.apple.AssetCache.builtin";
 // Curated macOS per-user bloat LaunchAgents (disabled in disabled.<uid>.plist + RemovableServices,
-// overridable via `disable-agents=0` or `launchctl enable gui/<uid>/<label>`). Keeps Widgets (chronod),
-// Weather, Apple ID (akd/cdpd/accountsd/apsd/secd/cloudd/identityservicesd), App Store, mobileassetd,
-// Trackpad, Wi-Fi, BT & Audio 100% enabled.
+// overridable via `disable-agents=0` or `launchctl enable gui/<uid>/<label>`). Keeps Launchpad/Spotlight
+// (campo/CampoRemoteService/corespotlightd + mds), Widgets (chronod), Weather, Apple ID
+// (akd/cdpd/accountsd/apsd/secd/cloudd/identityservicesd), App Store, mobileassetd, Trackpad, Wi-Fi, BT & Audio 100% enabled.
 static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
- "com.apple.mediaanalysisd,com.apple.photoanalysisd,com.apple.corespotlightd,"
+ "com.apple.mediaanalysisd,com.apple.photoanalysisd,"
  "com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,"
  "com.apple.spotlightknowledged.importer,com.apple.hybridsearchd,"
  "com.apple.Siri.agent,com.apple.assistantd,com.apple.assistant_service,"
  "com.apple.siriactionsd,com.apple.siriknowledged,com.apple.siriinferenced,"
  "com.apple.sirittsd,com.apple.siri.context.service,com.apple.SiriTTSTrainingAgent,"
  "com.apple.siriappintentsd,com.apple.siriusergroundingd,"
- "com.apple.campo,com.apple.CampoRemoteService,com.apple.visualintelligenced,"
+ "com.apple.visualintelligenced,"
  "com.apple.imageplaygroundd,com.apple.intelligenceplatformd,com.apple.intelligenceflowd,"
  "com.apple.mlhostd,com.apple.BiomeAgent,com.apple.biomesyncd,"
  "com.apple.duetexpertd,com.apple.suggestd,com.apple.parsecd,com.apple.homed,"
@@ -148,6 +147,10 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.accessibility.LiveTranscriptionAgent,com.apple.accessibility.MotionTrackingAgent,"
  "com.apple.accessibility.dfrhud,com.apple.accessibility.mediaaccessibilityd,"
  "com.apple.ContainerMigrationService";
+// Per-user LaunchAgents that must be explicitly re-enabled in persisted disabled.<uid>.plist
+// on upgrade (macOS 27.3 Apps.app Launchpad & 4-finger SpotlightAppsSystemGesture).
+static const char macos_enabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
+ "com.apple.corespotlightd,com.apple.campo,com.apple.CampoRemoteService";
 #endif
 enum { POLICY_BUF_CAP = 16384u, AGENT_JOBS_CAP = 8192u, LAUNCHD_TEXT_CAP = 65536u };
 static char jobs[1024],enable_jobs[256];
@@ -272,10 +275,11 @@ static void launchd_user_lists(proc_t p,uint64_t scratch,const char *agent_jobs,
    strlcat(launchd_text,policy_tail,launchd_cap);
    error=0;
   }
-  const int added=error?-1:launchd_job_list_add(launchd_text,launchd_cap,NULL,agent_jobs);
-  if(added>0)error=policy_write_file(p,scratch,path,launchd_text,0644);
-  if(!error && added>=0)++sheng_launchd_user_files;
-  printf("sheng launchd list: uid %u added %d error %d\n",uid,added,error);
+  const int added=error?-1:(agent_jobs[0]?launchd_job_list_add(launchd_text,launchd_cap,NULL,agent_jobs):0);
+  const int reenabled=(!error && added>=0)?launchd_job_list_enable(launchd_text,launchd_cap,macos_enabled_agents):0;
+  if(added>0 || reenabled>0)error=policy_write_file(p,scratch,path,launchd_text,0644);
+  if(!error && added>=0 && reenabled>=0)++sheng_launchd_user_files;
+  printf("sheng launchd list: uid %u added %d enabled %d error %d\n",uid,added,reenabled,error);
  }
 }
 
@@ -320,7 +324,7 @@ static void launchd_lists_prepare(proc_t p,uint64_t scratch) {
  printf("sheng launchd list: view %d, %d labels added\n",error,added);
  if(!error) {
   sheng_launchd_view_labels=added;
-  if(agent_jobs[0])launchd_user_lists(p,scratch,agent_jobs,launchd_text,LAUNCHD_TEXT_CAP);
+  if(agent_jobs[0] || macos_enabled_agents[0])launchd_user_lists(p,scratch,agent_jobs,launchd_text,LAUNCHD_TEXT_CAP);
   __atomic_store_n(&launchd_view_pending,1,__ATOMIC_RELEASE);
  }
  kfree_data(launchd_text,LAUNCHD_TEXT_CAP);

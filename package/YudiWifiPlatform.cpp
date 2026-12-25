@@ -23,6 +23,7 @@
 #include <mach/vm_param.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
+#include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
 #include <sys/random.h>
 #include <sys/systm.h>
@@ -37,6 +38,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include "AppsSmmuLock.h"
+#include "FairPlayIdentity.h"
 #include "YudiWifiInputs.h"
 
 extern "C" {
@@ -1151,10 +1153,33 @@ void wifiWorker(void *arg, wait_result_t) {
 #endif
                 }
                 if (gWifi.classesLoaded) {
-                    // Use stable locally-administered MAC if firmware reports default QCA 00:03:7f:*
+                    // Use deterministic locally-administered MAC derived from /chosen/unique-chip-id
+                    // if firmware reports default QCA 00:03:7f:* placeholder.
                     if (st.mac[0] == 0x00 && st.mac[1] == 0x03 && st.mac[2] == 0x7f) {
-                        static const uint8_t kYudiMac[6] = {0x6a, 0x14, 0xc6, 0x18, 0xf8, 0xbd};
-                        memcpy(st.mac, kYudiMac, 6);
+                        uint64_t chip = 0;
+                        DTEntry chosen = nullptr;
+                        void const *val = nullptr;
+                        unsigned int sz = 0;
+                        if (SecureDTLookupEntry(nullptr, "/chosen", &chosen) == kSuccess &&
+                            SecureDTGetProperty(chosen, "unique-chip-id", &val, &sz) == kSuccess &&
+                            val && sz >= sizeof(chip)) {
+                            memcpy(&chip, val, sizeof(chip));
+                        }
+                        if (!chip) chip = 0x5955444932364335ULL;
+                        sheng_fp_wifi_mac_from_chip_id(chip, st.mac);
+                    }
+                    // Keep IODeviceTree:/chosen/mac-address-wifi0 (and /arm-io/wlan/local-mac-address)
+                    // synced to en0's exact MAC so Apple ID Absinthe signing never hits -44006.
+                    if (OSData *macData = OSData::withBytes(st.mac, sizeof(st.mac))) {
+                        if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+                            chosen->setProperty("mac-address-wifi0", macData);
+                            chosen->release();
+                        }
+                        if (IORegistryEntry *wlan = IORegistryEntry::fromPath("/arm-io/wlan", gIODTPlane)) {
+                            wlan->setProperty("local-mac-address", macData);
+                            wlan->release();
+                        }
+                        macData->release();
                     }
                     IOLog("[YUDI-WIFI] en0 mac %02x:%02x:%02x:%02x:%02x:%02x\n",
                           st.mac[0], st.mac[1], st.mac[2], st.mac[3], st.mac[4], st.mac[5]);

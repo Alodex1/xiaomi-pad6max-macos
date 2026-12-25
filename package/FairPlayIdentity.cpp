@@ -9,6 +9,7 @@
 // so XNU publishes IOPlatformSerialNumber for apsd/IDS, while unique-device-id and product-id stay strictly FairPlayIOKit-only.
 // The values are SHA-256(label || /chosen unique-chip-id), as SoftwareAES derives its keys (FairPlayIdentity.h).
 // fp-identity=0 turns all answers off; platform-serial=0 restricts serial-number back to FairPlayIOKit only.
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IOService.h>
@@ -154,6 +155,29 @@ extern "C" void sheng_fp_publish_platform_properties(void)
             }
         }
         mlbSym->release();
+    }
+    // Publish /chosen/mac-address-wifi0 (and /arm-io/wlan/local-mac-address when present) early during boot
+    // so AAAbsintheSigner / AKAnisetteProvisioningController (Apple ID sign-in) sees a valid 6-byte Wi-Fi MAC
+    // matching en0 instead of failing with AAAbsintheError=-44006.
+    uint64_t chip = 0;
+    if (chipId(&chip)) {
+        uint8_t mac[6];
+        sheng_fp_wifi_mac_from_chip_id(chip, mac);
+        if (OSData *macData = OSData::withBytes(mac, sizeof mac)) {
+            if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+                if (!chosen->getProperty("mac-address-wifi0")) {
+                    chosen->setProperty("mac-address-wifi0", macData);
+                }
+                chosen->release();
+            }
+            if (IORegistryEntry *wlan = IORegistryEntry::fromPath("/arm-io/wlan", gIODTPlane)) {
+                if (!wlan->getProperty("local-mac-address")) {
+                    wlan->setProperty("local-mac-address", macData);
+                }
+                wlan->release();
+            }
+            macData->release();
+        }
     }
 }
 

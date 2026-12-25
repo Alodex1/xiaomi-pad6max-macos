@@ -716,11 +716,23 @@ KBD_OUT = OUT / 'yudi-keyboard'
 KBD_OUT.mkdir(parents=True, exist_ok=True)
 wn_h_src = KBD_OUT / 'Wn8030.h'
 wn_h_txt = (KITS / 'Wn8030.h').read_text()
-# yudi nanosic,803 prefixes I2C write commands with client addr 0x4c (not 0x5c)
-require('#define WN8030_REG_WRITE 0x5cu' in wn_h_txt, 'Wn8030.h missing WN8030_REG_WRITE')
-wn_h_src.write_text(wn_h_txt.replace('#define WN8030_REG_WRITE 0x5cu', '#define WN8030_REG_WRITE 0x4cu', 1))
+# yudi nanosic,803 prefixes I2C write commands with client addr 0x4c (not 0x5c) and reports 2600x1625 raw touchpad coords
+for old_wn, new_wn in [
+    ('#define WN8030_REG_WRITE 0x5cu', '#define WN8030_REG_WRITE 0x4cu'),
+    ('#define WN8030_TOUCHPAD_X_MAX 3047u', '#define WN8030_TOUCHPAD_X_MAX 2600u'),
+    ('#define WN8030_TOUCHPAD_Y_MAX 2031u', '#define WN8030_TOUCHPAD_Y_MAX 1625u'),
+]:
+    require(old_wn in wn_h_txt, f'Wn8030.h missing {old_wn}')
+    wn_h_txt = wn_h_txt.replace(old_wn, new_wn, 1)
+wn_h_src.write_text(wn_h_txt)
 wn_c_src = KBD_OUT / 'Wn8030.c'
-wn_c_src.write_text((KITS / 'Wn8030.c').read_text())
+wn_c_txt = (KITS / 'Wn8030.c').read_text()
+# Preserve single-packet 4..8-finger 0x19 touchpad reports (27..51 bytes) instead of truncating to 21 bytes
+old_tp_parse = 'case WN8030_TOUCHPAD_ID: out->length = WN8030_TOUCHPAD_REPORT; return out->kind = Wn8030Touchpad;'
+new_tp_parse = ('case WN8030_TOUCHPAD_ID: out->length = (frame[2] >= WN8030_TOUCHPAD_REPORT && frame[2] <= 51u && ((frame[2] - 3u) % 6u) == 0u) '
+                '? frame[2] : WN8030_TOUCHPAD_REPORT; return out->kind = Wn8030Touchpad;')
+require(old_tp_parse in wn_c_txt, 'Wn8030.c missing WN8030_TOUCHPAD_ID parse anchor')
+wn_c_src.write_text(wn_c_txt.replace(old_tp_parse, new_tp_parse, 1))
 compile_c(wn_c_src, KBD_OUT / 'Wn8030.o', extra=('-I', str(KBD_OUT), '-I', str(KITS)))
 compile_c(KITS / 'YudiTrackpadMtFrame.c', KBD_OUT / 'YudiTrackpadMtFrame.o', extra=('-I', str(KBD_OUT), '-I', str(KITS)))
 

@@ -483,17 +483,20 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("class ShengTrackpadCover : public IOHIDDevice", cover)
         self.assertIn('OSString::withCString("FIFO")', cover)
         self.assertIn('setProperty("Built-In", true)', cover)
-        self.assertIn("yudi_mt_report(&mt, bytes, now, &batch)", cover)
-        # Verify yudi physical surface 9520 x 6350 hmm in Feature Report 0xD9
-        self.assertIn("0x30, 0x25, 0x00, 0x00", cover)
-        self.assertIn("0xce, 0x18, 0x00, 0x00", cover)
+        self.assertIn("yudi_mt_report_len(&mt, bytes, length, now, &batch)", cover)
+        # Verify yudi physical surface 10400 x 6500 hmm (104.00 x 65.00 mm, exact 16:10) in Feature Report 0xD9
+        self.assertIn("0xa0, 0x28, 0x00, 0x00", cover)
+        self.assertIn("0x64, 0x19, 0x00, 0x00", cover)
+        self.assertIn("native_keyboard_mt_diag", cover)
 
         bld = (REPO / "scripts/build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
         self.assertIn("YudiTrackpadMtFrame.c", bld)
         self.assertIn("YudiTrackpadMtFrame.o", bld)
         self.assertIn("YudiKeyboardCover.cpp", bld)
+        self.assertIn("#define WN8030_TOUCHPAD_X_MAX 2600u", bld)
+        self.assertIn("#define WN8030_TOUCHPAD_Y_MAX 1625u", bld)
 
-        # Compile and run real C unit test against YudiTrackpadMtFrame.c + minimal Wn8030 constants stub
+        # Compile and run real C unit test against YudiTrackpadMtFrame.c + FairPlayIdentity.h MAC derivation
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             (tdp / "Wn8030.h").write_text(
@@ -501,8 +504,8 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                 "#define WN8030_TOUCHPAD_ID 0x19u\n"
                 "#define WN8030_TOUCHPAD_REPORT 21u\n"
                 "#define WN8030_TOUCHPAD_FINGERS 3u\n"
-                "#define WN8030_TOUCHPAD_X_MAX 3047u\n"
-                "#define WN8030_TOUCHPAD_Y_MAX 2031u\n"
+                "#define WN8030_TOUCHPAD_X_MAX 2600u\n"
+                "#define WN8030_TOUCHPAD_Y_MAX 1625u\n"
                 "#define WN8030_POINTER_GAP_MS 200u\n"
                 "#define WN8030_GAP_BUCKETS 8u\n"
                 "#endif\n",
@@ -510,8 +513,10 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
             )
             mt_c = (REPO / "package/YudiTrackpadMtFrame.c").read_text(encoding="utf-8")
             mt_h = (REPO / "package/YudiTrackpadMtFrame.h").read_text(encoding="utf-8")
+            fp_h = (REPO / "package/FairPlayIdentity.h").read_text(encoding="utf-8")
             (tdp / "YudiTrackpadMtFrame.h").write_text(mt_h, encoding="utf-8")
             (tdp / "YudiTrackpadMtFrame.c").write_text(mt_c, encoding="utf-8")
+            (tdp / "FairPlayIdentity.h").write_text(fp_h, encoding="utf-8")
             src = tdp / "test_mt.c"
             exe = tdp / "test_mt"
             src.write_text(
@@ -519,9 +524,10 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                 #include <assert.h>
                 #include <stdint.h>
                 #include <string.h>
+                #include "FairPlayIdentity.h"
                 #include "YudiTrackpadMtFrame.h"
 
-                static void set_finger(uint8_t pkt[21], unsigned idx, uint8_t id, uint16_t x, uint16_t y) {
+                static void set_finger(uint8_t *pkt, unsigned idx, uint8_t id, uint16_t x, uint16_t y) {
                     uint8_t *p = pkt + 2 + 6 * idx;
                     p[0] = 0x07u; p[1] = id;
                     p[2] = (uint8_t)(x & 0xffu); p[3] = (uint8_t)(x >> 8);
@@ -530,11 +536,18 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                 static int32_t unpack_s13(uint32_t v) { return (v & 0x1000u) ? (int32_t)(v | ~0x1fffu) : (int32_t)v; }
 
                 int main(void) {
+                    /* 0. Verify deterministic locally-administered unicast Wi-Fi MAC from chip-id */
+                    uint8_t mac1[6] = {0}, mac2[6] = {0};
+                    sheng_fp_wifi_mac_from_chip_id(0x5955444932364335ULL, mac1);
+                    sheng_fp_wifi_mac_from_chip_id(0x5955444932364335ULL, mac2);
+                    assert(memcmp(mac1, mac2, 6) == 0);
+                    assert((mac1[0] & 0x03u) == 0x02u);
+
                     struct yudi_mt st;
                     memset(&st, 0, sizeof st);
                     struct yudi_mt_batch out;
 
-                    /* 1. Single finger at corners verifies exact 95.20 x 63.50 mm bounds */
+                    /* 1. Single finger at corners verifies exact 104.00 x 65.00 mm (2600 x 1625) bounds */
                     uint8_t p1[21] = {0}; p1[0] = 0x19; p1[20] = 1;
                     set_finger(p1, 0, 1, 0, 0);
                     assert(yudi_mt_report(&st, p1, 100, &out) == 1);
@@ -543,18 +556,18 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                     const uint8_t *c0 = out.data[0] + 4;
                     int32_t rx = unpack_s13(c0[0] | ((c0[1] & 0x1fu) << 8));
                     int32_t ry = unpack_s13((c0[1] >> 5) | (c0[2] << 3) | ((c0[3] & 0x03u) << 11));
-                    assert(rx == -2380 && ry == -2500);
+                    assert(rx == -2600 && ry == -2500);
                     assert(((c0[3] >> 5) & 7u) == 3u); /* touching start */
 
-                    /* Move to max corner (3047, 2031) -> (+2380, +675) */
+                    /* Move to max corner (2600, 1625) -> (+2600, +750) */
                     memset(p1, 0, sizeof p1); p1[0] = 0x19; p1[20] = 1;
-                    set_finger(p1, 0, 1, 3047, 2031);
+                    set_finger(p1, 0, 1, 2600, 1625);
                     assert(yudi_mt_report(&st, p1, 108, &out) == 1);
                     assert(out.length[0] == 4 + 9);
                     c0 = out.data[0] + 4;
                     rx = unpack_s13(c0[0] | ((c0[1] & 0x1fu) << 8));
                     ry = unpack_s13((c0[1] >> 5) | (c0[2] << 3) | ((c0[3] & 0x03u) << 11));
-                    assert(rx == 2380 && ry == 675);
+                    assert(rx == 2600 && ry == 750);
                     assert(((c0[3] >> 5) & 7u) == 4u); /* active move */
 
                     /* 2. Release -> emits retire frame (state 7) + 4-byte empty convergence frame */
@@ -563,7 +576,7 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                     assert(out.length[0] == 4 + 9 && ((out.data[0][4 + 3] >> 5) & 7u) == 7u);
                     assert(out.length[1] == 4);
 
-                    /* 3. Hybrid 4-finger gesture (packet 1 has count=4 + 3 fingers, packet 2 has count=0 + 1 finger) */
+                    /* 3. Hybrid split 4-finger gesture (packet 1 has count=4 + 3 fingers, packet 2 has count=0 + 1 finger) */
                     uint8_t h1[21] = {0}; h1[0] = 0x19; h1[20] = 4;
                     set_finger(h1, 0, 1, 500, 500);
                     set_finger(h1, 1, 2, 1000, 500);
@@ -573,7 +586,23 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
                     set_finger(h2, 0, 4, 2000, 500);
                     assert(yudi_mt_report(&st, h2, 202, &out) == 1);
                     assert(out.length[0] == 4 + 4 * 9);
-                    assert(st.fingers_down == 4 && st.wide == 1);
+                    assert(st.fingers_down == 4 && st.wide == 1 && st.max_fingers == 4);
+
+                    /* Release all 4 fingers */
+                    memset(p1, 0, sizeof p1); p1[0] = 0x19; p1[20] = 0;
+                    assert(yudi_mt_report(&st, p1, 210, &out) == 2);
+                    assert(st.fingers_down == 0);
+
+                    /* 4. Single-packet 5-finger 33-byte 0x19 report commits immediately in 1 frame */
+                    uint8_t s5[33] = {0}; s5[0] = 0x19; s5[32] = 5;
+                    set_finger(s5, 0, 1, 300, 400);
+                    set_finger(s5, 1, 2, 800, 500);
+                    set_finger(s5, 2, 3, 1300, 600);
+                    set_finger(s5, 3, 4, 1800, 700);
+                    set_finger(s5, 4, 5, 2300, 800);
+                    assert(yudi_mt_report_len(&st, s5, sizeof s5, 250, &out) == 1);
+                    assert(out.length[0] == 4 + 5 * 9);
+                    assert(st.fingers_down == 5 && st.max_fingers == 5 && st.single_wide == 1 && st.last_len == 33);
                     return 0;
                 }
                 ''',

@@ -112,15 +112,16 @@ const uint8_t kFeatureD1[] COVER_CONST = {0xd1, 0x6e};
 const uint8_t kFeatureD3[] COVER_CONST = {
     0xd3, 0x01, 18, 26, 0x07, 0x95, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00
 };
-// Width = 9520 (95.20 mm), Height = 6350 (63.50 mm), minX = -4760, minY = 0, maxX = +4760, maxY = +6350.
+// Width = 10400 (104.00 mm), Height = 6500 (65.00 mm), minX = -5200, minY = 0, maxX = +5200, maxY = +6500
+// (matches measured yudi Nanosic 803 raw 2600 x 1625 counts at 25 counts/mm, exact 16:10 aspect).
 const uint8_t kFeatureD9[] COVER_CONST = {
     0xd9,
-    0x30, 0x25, 0x00, 0x00,
-    0xce, 0x18, 0x00, 0x00,
-    0x68, 0xed,
+    0xa0, 0x28, 0x00, 0x00,
+    0x64, 0x19, 0x00, 0x00,
+    0xb0, 0xeb,
     0x00, 0x00,
-    0x98, 0x12,
-    0xce, 0x18
+    0x50, 0x14,
+    0x64, 0x19
 };
 const uint8_t kFeatureD0[] COVER_CONST = {
     0xd0, 0x02, 0x01, 0x00, 0x10, 0x01, 0x00, 0x1a, 0x00, 0x02, 0x10, 0x02, 0x01, 0x0c, 0x02, 0x00
@@ -131,14 +132,18 @@ constexpr uint32_t kLongestTrackpadReport = YUDI_MT_MAX_REPORT;
 #endif
 
 [[maybe_unused]] constexpr uint8_t kKeyboardId = 0x05, kPowerId = 0x07, kTouchpadId = 0x19, kMaxContacts = 3;
-constexpr uint32_t kLongestReport = 21;
+constexpr uint32_t kLongestReport = 64;
 
 void (*volatile gOutputSink)(void *, uint8_t);
 void *volatile gOutputContext;
 }  // namespace
 
 // [0] devices started, [1] input reports, [2] failed input reports, [3] output reports, [4] feature reads, [5] last failure
-extern "C" {volatile int32_t native_keyboard_hid_stats[6];}
+extern "C" {
+volatile int32_t native_keyboard_hid_stats[6];
+// [0] reports, [1] sent, [2] wide (>3f), [3] max_fingers, [4] last_len, [5] fingers_down, [6] restarts, [7] single_wide
+volatile uint32_t native_keyboard_mt_diag[8];
+}
 // The controller's counters (KeyboardProbe.cpp: stage, interrupts, frames read, I2C failures and the rest).
 extern "C" volatile int32_t native_keyboard_stats[17];
 
@@ -258,10 +263,11 @@ class ShengKeyboardCover : public IOHIDDevice {
     unsigned wideLogged = 0;
     const char *nextMark = nullptr;
 
-    void logTouchpad(const uint8_t *bytes, const char *mark) {
-        char hex[2 * WN8030_TOUCHPAD_REPORT + 1];
-        for (unsigned i = 0; i < WN8030_TOUCHPAD_REPORT; ++i) snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
-        IOLog("sheng keyboard: touchpad report (processed) with %u contacts%s: %s\n", bytes[WN8030_TOUCHPAD_REPORT - 1], mark, hex);
+    void logTouchpad(const uint8_t *bytes, uint32_t length, const char *mark) {
+        const uint32_t shown = length > 51u ? 51u : length;
+        char hex[2 * 51u + 1];
+        for (unsigned i = 0; i < shown; ++i) snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
+        IOLog("sheng keyboard: touchpad report (len=%u) with %u contacts%s: %s\n", length, bytes[length - 1u], mark, hex);
     }
 
     // ShengTouchpadTiming, for `ioreg -r -c ShengKeyboardCover`: 32-bit little-endian words, layout 1, the touchpad reports, the
@@ -314,17 +320,25 @@ public:
         if (!gate || !bytes || !length || length > kLongestReport) return;
 #if NATIVE_COVER_POINTER
         if (bytes[0] == kTouchpadId) {
-            if (stopping || !trackpad || length != WN8030_TOUCHPAD_REPORT) return;
+            if (stopping || !trackpad || length < WN8030_TOUCHPAD_REPORT || length > 51u || ((length - 3u) % 6u) != 0u) return;
             uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
             const uint32_t now = static_cast<uint32_t>(ns / 1000000);
             const char *mark = nextMark;
             nextMark = nullptr;
-            if (!mark && bytes[WN8030_TOUCHPAD_REPORT - 1] > kMaxContacts && wideLogged < 4) {
+            if (!mark && (bytes[length - 1u] > kMaxContacts || length > WN8030_TOUCHPAD_REPORT) && wideLogged < 4) {
                 ++wideLogged; mark = ""; nextMark = " (the one after)";
             }
-            if (mark) logTouchpad(bytes, mark);
+            if (mark) logTouchpad(bytes, length, mark);
             struct yudi_mt_batch batch;
-            const unsigned count = yudi_mt_report(&mt, bytes, now, &batch);
+            const unsigned count = yudi_mt_report_len(&mt, bytes, length, now, &batch);
+            native_keyboard_mt_diag[0] = mt.reports;
+            native_keyboard_mt_diag[1] = mt.sent;
+            native_keyboard_mt_diag[2] = mt.wide;
+            native_keyboard_mt_diag[3] = mt.max_fingers;
+            native_keyboard_mt_diag[4] = mt.last_len;
+            native_keyboard_mt_diag[5] = mt.fingers_down;
+            native_keyboard_mt_diag[6] = mt.restarts;
+            native_keyboard_mt_diag[7] = mt.single_wide;
             publishTiming(now);
             for (unsigned i = 0; i < count; ++i) trackpad->deliver(batch.data[i], batch.length[i]);
             return;

@@ -108,4 +108,20 @@ static inline void sheng_fp_device_id_from_digest(const uint8_t digest[32], uint
     memcpy(out, digest, SHENG_FP_DEVICE_ID_BYTES);
 }
 
+// Deterministic locally-administered unicast Wi-Fi MAC derived from /chosen unique-chip-id (FNV-1a).
+// Shared by FairPlayIdentity.cpp (early /chosen/mac-address-wifi0 publication for AAAbsintheSigner /
+// Apple ID) and YudiWifiPlatform.cpp (fallback when WCN6855 firmware reports QCA placeholder 00:03:7f:*).
+static inline void sheng_fp_wifi_mac_from_chip_id(uint64_t chip, uint8_t out[6])
+{
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (unsigned i = 0; i < 8u; ++i) {
+        h ^= (chip >> (i * 8u)) & 0xffULL;
+        h *= 0x100000001b3ULL;
+    }
+    for (unsigned i = 0; i < 6u; ++i) {
+        out[i] = (uint8_t)((h >> (i * 8u)) & 0xffu);
+    }
+    out[0] = (uint8_t)((out[0] & 0xfeu) | 0x02u);
+}
+
 #endif
