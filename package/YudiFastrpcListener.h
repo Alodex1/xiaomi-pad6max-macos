@@ -79,6 +79,7 @@ typedef struct {
     uint32_t        seq;
     uint32_t        calls;
     uint32_t        out0_off;
+    uint64_t        sid_idx;
     FlisFile        files[FLIS_MAX_FILES];
     FlisDir         dirs[FLIS_MAX_DIRS];
 } QcomFastrpcListener;
@@ -96,6 +97,12 @@ static inline void qcom_flis_init(QcomFastrpcListener *l,
     l->log_cb      = lcb;
     l->cb_ctx      = ctx;
     l->seq         = 10u;
+    l->sid_idx     = QCOM_FASTRPC_SID_INDEX;
+}
+
+static inline void qcom_flis_set_sid_index(QcomFastrpcListener *l, uint64_t sid_idx)
+{
+    if (l) l->sid_idx = sid_idx;
 }
 
 static inline void qcom_flis_set_write_cb(QcomFastrpcListener *l, FlisWriteFileCb wcb)
@@ -163,9 +170,10 @@ static inline int qcom_flis_build_next2(
     QcomFastrpcInvokeBuf *list = (QcomFastrpcInvokeBuf *)(rpra + 4);
     QcomFastrpcPhyPage   *pgs  = (QcomFastrpcPhyPage *)(list + 4);
 
-    const uint64_t iova_meta = qcom_fastrpc_iova(heap_pa + FLIS_META_OFF);
-    const uint64_t iova_prev = qcom_fastrpc_iova(heap_pa + FLIS_PREV_OFF);
-    const uint64_t iova_in   = qcom_fastrpc_iova(heap_pa + FLIS_IN_OFF);
+    const uint64_t sid = l->sid_idx ? l->sid_idx : QCOM_FASTRPC_SID_INDEX;
+    const uint64_t iova_meta = qcom_fastrpc_iova_sid(heap_pa + FLIS_META_OFF, sid);
+    const uint64_t iova_prev = qcom_fastrpc_iova_sid(heap_pa + FLIS_PREV_OFF, sid);
+    const uint64_t iova_in   = qcom_fastrpc_iova_sid(heap_pa + FLIS_IN_OFF, sid);
 
     rpra[0].pv = off0;                          rpra[0].len = 16u;
     rpra[1].pv = prev_len ? FLIS_PREV_OFF : 0u; rpra[1].len = prev_len;
@@ -509,8 +517,9 @@ static inline int32_t qcom_flis_dispatch(
             if (inbufs == 2u && outbufs == 2u && qcom_flis_is_cstr(&args[1]) && args[2].pv && args[2].len >= 4u) {
                 const char *en = (const char *)args[1].pv;
                 if (l->log_cb) l->log_cb(l->cb_ctx, "STD_GETENV", en, 0u, 0u);
-                if (qcom_flis_streq(en, "ADSP_LIBRARY_PATH") || qcom_flis_streq(en, "DSP_LIBRARY_PATH")) {
-                    static const char kPath[] QCOM_FLIS_DC = "/vendor/dsp/adsp;/vendor/etc/sensors/config;/mnt/vendor/persist/sensors/registry/registry";
+                if (qcom_flis_streq(en, "ADSP_LIBRARY_PATH") || qcom_flis_streq(en, "DSP_LIBRARY_PATH") ||
+                    qcom_flis_streq(en, "CDSP_LIBRARY_PATH")) {
+                    static const char kPath[] QCOM_FLIS_DC = "/vendor/dsp/cdsp;/vendor/dsp/adsp;/vendor/etc/sensors/config;/mnt/vendor/persist/sensors/registry/registry";
                     const uint32_t plen = (uint32_t)sizeof(kPath);
                     qcom_flis_w32(args[2].pv, plen);
                     if (args[3].pv && args[3].len >= plen) {

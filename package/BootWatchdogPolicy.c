@@ -92,8 +92,9 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 #endif
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040"
 #if XNU_TARGET_OS_OSX
-    " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,AppleIDSettings,appleaccountd,accountsd,cloudd,SystemSettings"
-    " gpu-owned-coherent=1 gpu-bundle-system=1 disable-watchdogd=1 offline-legacy-cpu-present=1 offline-key-events=1 gop-timed-present=1 adsp=2 battery=1 audio=5 audio-smmu=1"
+    " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,AppleIDSettings,appleaccountd,accountsd,cloudd,SystemSettings,appstored,appstoreagent,appstorecomponentsd,storekitagent,App+Store,storeaccountd,storeassetd,storedownloadd,storeuid,storelegacy,ReceiptInstaller,commerce,amsaccountsd,amsengagementd,installd,system_installd,appinstalld,installcoordinationd,familycircled,passd,financed"
+    " text-fixup0=appstoreagent,6d3388,412a009021801f91,c12a009021803391 text-fixup1=dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294 text-fixup2=MenuBarAgent,cf9698,04b00094,20008052 text-fixup3=MenuBarAgent,cff278,0c990094,20008052 text-fixup4=MenuBarAgent,57e134,55b40094,20008052 text-fixup5=MenuBarAgent,583d94,3d9d0094,20008052"
+    " gpu-owned-coherent=1 gpu-bundle-system=1 disable-watchdogd=1 offline-legacy-cpu-present=1 offline-key-events=1 gop-timed-present=0 touch-split=1 dpu-vblank=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 cdsp=1 cam=1 adsp=2 battery=1 audio=5 audio-smmu=1"
     " gpu-dcvs-span=1 gpu-dcvs-min=3 gpu-dcvs-active-min=6 gpu-dcvs-display-top=0 gpu-dcvs-boost-ms=1500 cpufreq-min=1400 cpufreq-d1-lmh-cap=0 cpufreq-frame-pct=80 cpufreq-boost-ms=1500"
 #endif
     ;
@@ -111,8 +112,7 @@ static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__c
  "com.apple.memoryanalyticsd,com.apple.audioanalyticsd,com.apple.ecosystemanalyticsd,"
  "com.apple.installandsetup.systemmigrationd,com.apple.prngseedd,com.apple.uarppersonalizationd,"
  "com.apple.macos.studentd,com.apple.geoanalyticsd,com.apple.CommCenter,"
- "com.apple.spindump,com.apple.ReportCrash.Root,com.apple.remotemanagementd,"
- "com.apple.AssetCacheLocatorService,com.apple.AssetCache.builtin";
+ "com.apple.spindump,com.apple.ReportCrash.Root,com.apple.remotemanagementd";
 // Curated macOS per-user bloat LaunchAgents (disabled in disabled.<uid>.plist + RemovableServices,
 // overridable via `disable-agents=0` or `launchctl enable gui/<uid>/<label>`). Keeps Launchpad/Spotlight
 // (campo/CampoRemoteService/corespotlightd/duetexpertd/intelligenceplatformd/BiomeAgent/spotlightknowledged* + mds),
@@ -141,19 +141,20 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.rtcreportingd,com.apple.ReportMemoryException,"
  "com.apple.StorageManagement.Service,"
  "com.apple.spindump_agent,com.apple.ReportCrash,com.apple.RemoteManagementAgent,"
- "com.apple.AssetCache.agent,com.apple.installandsetup.migrationhelper.user,"
+ "com.apple.installandsetup.migrationhelper.user,"
  "com.apple.accessibility.LiveTranscriptionAgent,com.apple.accessibility.MotionTrackingAgent,"
- "com.apple.accessibility.dfrhud,com.apple.accessibility.mediaaccessibilityd,"
- "com.apple.ContainerMigrationService";
+ "com.apple.accessibility.dfrhud,com.apple.accessibility.mediaaccessibilityd";
 // Per-user LaunchAgents that must be explicitly re-enabled in persisted disabled.<uid>.plist
-// on upgrade (macOS 27.3 Apps.app/Siri AI Launchpad ATXAppDirectoryClient, Spotlight SKG, Biome/CascadeSets, & Accessibility Virtual Keyboard).
+// on upgrade (macOS 27.3 Apps.app/Siri AI Launchpad ATXAppDirectoryClient, Spotlight SKG, Biome/CascadeSets,
+// Accessibility Virtual Keyboard, & Mac App Store sandbox ContainerMigrationService / AssetCache).
 static const char macos_enabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.corespotlightd,com.apple.campo,com.apple.CampoRemoteService,"
  "com.apple.duetexpertd,com.apple.intelligenceplatformd,"
  "com.apple.BiomeAgent,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.spotlightknowledged.importer,com.apple.hybridsearchd,"
  "com.apple.AssistiveControl,com.apple.AccessibilityUIServer,"
  "com.apple.accessibility.AXVisualSupportAgent,com.apple.AccessibilityVisualsAgent,"
- "com.apple.accessibility.axassetsd";
+ "com.apple.accessibility.axassetsd,"
+ "com.apple.ContainerMigrationService,com.apple.AssetCache.agent,com.apple.passd,com.apple.financed,com.apple.amsengagementd,com.apple.ndoagent";
 #endif
 enum { POLICY_BUF_CAP = 16384u, AGENT_JOBS_CAP = 8192u, LAUNCHD_TEXT_CAP = 65536u };
 static char jobs[1024],enable_jobs[256];
@@ -352,6 +353,9 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(!PE_parse_boot_argn("disable-jobs",jobs,sizeof(jobs)))jobs[0]=0;jobs[sizeof(jobs)-1]=0;
  if(!PE_parse_boot_argn("enable-jobs",enable_jobs,sizeof(enable_jobs)))enable_jobs[0]=0;enable_jobs[sizeof(enable_jobs)-1]=0;
  int lite=0;PE_parse_boot_argn("lite",&lite,sizeof(lite));if(lite!=1 && lite!=2)lite=0;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+ lite=0; // lite_jobs is iPadOS-only; never disable adid/identityservicesd/passd/financed/amsengagementd on macOS
+#endif
  if(enabled!=1)enabled=0;
  if(!labels_valid(enable_jobs))return EINVAL;
  if(!labels_valid(jobs))return EINVAL;

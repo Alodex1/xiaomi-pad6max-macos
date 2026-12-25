@@ -1012,10 +1012,28 @@ def stage_device(
             "zzzz-sheng-ipados27-bringup.patch",
         )
 
+    cam_sub = sheng_dir / "drivers" / "QcomCamera"
+    if not (cam_sub / "include" / "QcomCamPipeline.h").is_file():
+        cam_cache = ws_root / ".cache-qcom-camera"
+        if not (cam_cache / "include" / "QcomCamPipeline.h").is_file():
+            if cam_cache.exists():
+                shutil.rmtree(cam_cache)
+            subprocess.run(
+                ["git", "clone", "https://github.com/UniXNU/QcomCamera.git", str(cam_cache)],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(cam_cache), "checkout", "--force", "e84684dd850a3c9e4bd5dd3c1ed680af861c92af"],
+                check=True,
+            )
+        cam_sub = cam_cache
+
     for drv in ("ShengHidInput", "QcomDwc3", "QcaBluetooth"):
         src_drv = sheng_dir / "drivers" / drv
         if src_drv.is_dir():
             shutil.copytree(src_drv, yudi_dev / "drivers" / drv, dirs_exist_ok=True)
+    if (cam_sub / "include" / "QcomCamPipeline.h").is_file():
+        shutil.copytree(cam_sub, yudi_dev / "drivers" / "QcomCamera", dirs_exist_ok=True)
 
     pol_src = yudi_lab / "policies" / "macos-27.3-26C5035r"
     if pol_src.is_dir():
@@ -1030,12 +1048,26 @@ def stage_device(
         "usb-xhci-26C5035r.json",
     ):
         shutil.copy2(sheng_dir / "scripts" / js, yudi_dev / "scripts" / js)
+    for cam_sc in ("usb-uvc-26C5035r.json", "build-qcom-camera.py", "build-sheng-uvc.py"):
+        src_sc = (yudi_lab / "scripts" / cam_sc) if (yudi_lab / "scripts" / cam_sc).is_file() else (sheng_dir / "scripts" / cam_sc)
+        dst_sc = yudi_dev / "scripts" / cam_sc
+        shutil.copy2(src_sc, dst_sc)
+        if cam_sc.endswith(".py"):
+            dst_sc.chmod(dst_sc.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     pkg_src = yudi_lab / "package"
     for pat in ("Yudi*.c", "Yudi*.cpp", "Yudi*.h"):
         for f in pkg_src.glob(pat):
             shutil.copy2(f, yudi_dev / "package" / f.name)
-    for extra in ("AksDiagExport.h", "FairPlayIdentity.cpp", "FairPlayIdentity.h", "BootWatchdogPolicy.c", "LaunchdJobLists.h"):
+    for extra in (
+        "AksDiagExport.h",
+        "FairPlayIdentity.cpp",
+        "FairPlayIdentity.h",
+        "BootWatchdogPolicy.c",
+        "LaunchdJobLists.h",
+        "ShengVirtualUvc.cpp",
+        "ShengUvcProto.h",
+    ):
         shutil.copy2(pkg_src / extra, yudi_dev / "package" / extra)
 
     shutil.copytree(yudi_lab / "drivers" / "YudiAth11k", yudi_dev / "drivers" / "YudiAth11k", dirs_exist_ok=True)

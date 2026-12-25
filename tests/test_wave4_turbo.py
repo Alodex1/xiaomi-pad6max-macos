@@ -128,7 +128,6 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.installandsetup.systemmigrationd",
             "com.apple.spindump",
             "com.apple.remotemanagementd",
-            "com.apple.AssetCacheLocatorService",
         ):
             self.assertIn(must_disable_job, jobs)
         for must_disable_agent in (
@@ -205,6 +204,8 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.spotlightknowledged.importer",
             "com.apple.AssistiveControl",
             "com.apple.AccessibilityUIServer",
+            "com.apple.ContainerMigrationService",
+            "com.apple.AssetCache.agent",
         ):
             self.assertIn(must_enable, enabled_agents)
         self.assertIn("/private/var/db/.unixnu-spotlight-enable", src)
@@ -217,8 +218,10 @@ class TestWave4Turbo(unittest.TestCase):
 
         esd = (ROOT / "package" / "YudiPanelEsd.cpp").read_text(encoding="utf-8")
         self.assertIn("if (gPanel.enabled >= 2u && yudi_backlight_pwm_read", esd)
-        self.assertIn("IOSleep(50);", esd)
-        self.assertIn("if (highStreak >= 3u)", esd)
+        self.assertIn("IOSleep(25);", esd)
+        self.assertIn("kIntrCfgRisingLatchNoIrq", esd)
+        self.assertIn("armEsdRisingLatch", esd)
+        self.assertIn("dualChipFault || singleChipSustained", esd)
         self.assertIn("if (__atomic_load_n(&gPanel.recovering, __ATOMIC_ACQUIRE) != 0u)", esd)
         self.assertIn("pulses=%u", esd)
         self.assertIn("curBl < 100", esd)

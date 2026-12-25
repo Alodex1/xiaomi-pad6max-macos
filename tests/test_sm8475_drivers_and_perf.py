@@ -45,11 +45,50 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertNotIn("bluetooth=1", args, "bluetooth must stay opt-in default OFF")
 
         bwp = (REPO / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
-        self.assertIn("gop-timed-present=1", bwp)
+        self.assertIn("gop-timed-present=0", bwp)
+        self.assertIn("touch-split=1", bwp)
+        self.assertIn("dpu-vblank=1", bwp)
+        self.assertIn("cdsp=1 cam=1", bwp)
         self.assertIn("adsp=2", bwp)
         self.assertIn("battery=1", bwp)
         self.assertIn("audio=5 audio-smmu=1", bwp)
         self.assertNotIn("kernel_stack_pages=2", bwp)
+
+    def test_cdsp_npu_and_camera_sm8475_guards_c(self) -> None:
+        cdsp_h = (REPO / "package/YudiCdsp.h").read_text(encoding="utf-8")
+        self.assertIn("kPasCdsp        = 18u", cdsp_h)
+        self.assertIn("0x89900000ULL", cdsp_h)
+        self.assertIn("kCdspItemIn     = 94u", cdsp_h)
+        self.assertIn("kCdspItemOut    = 432u", cdsp_h)
+        self.assertIn("kCdspIpccClient = 6u", cdsp_h)
+        self.assertIn("const unsigned maxB = banks < 28u ? banks : 28u;", cdsp_h)
+
+        cam_py = (REPO / "scripts/yudi_patches/camera.py").read_text(encoding="utf-8")
+        self.assertIn("0x0596U", cam_py)
+        self.assertIn("0x80860000ULL", cam_py)
+        self.assertIn("if (num_smr > 120U) num_smr = 120U;", cam_py)
+        self.assertIn("(num_cb < 28U) ? num_cb : 28U", cam_py)
+        self.assertIn("static_cast<uint64_t>(PAGE_SIZE) - 1ull", cam_py)
+
+        run_host_c(
+            r'''
+            #include <assert.h>
+            #include <stdint.h>
+            #include "YudiFastrpcProto.h"
+            #include "YudiCdspAbi.h"
+
+            int main(void) {
+                assert(qcom_fastrpc_iova(0xfb100000ULL) == 0x00000003fb100000ULL);
+                assert(qcom_fastrpc_iova_sid(0xfb200000ULL, 1u) == 0x00000001fb200000ULL);
+                assert(qcom_fastrpc_iova_sid(0x80000000ULL, 2u) == 0x0000000280000000ULL);
+                assert(YUDI_CDSP_ARCH_HEXAGON == 0x69u);
+                assert(YUDI_CDSP_HVX_THREADS == 4u);
+                assert(YUDI_CDSP_HVX_VEC_BYTES == 128u);
+                return 0;
+            }
+            ''',
+            include_dirs=[REPO / "package"],
+        )
 
     def test_wifi_msi_irq_opt_in_and_dma_cache_present(self) -> None:
         wp = (REPO / "package/YudiWifiPlatform.cpp").read_text(encoding="utf-8")

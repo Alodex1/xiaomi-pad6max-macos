@@ -31,7 +31,7 @@ SSH_KEY = Path.home() / ".ssh/yudi_ed25519"
 TABLET_IP = "192.168.2.162"
 GH_REPO = "a414339491-source/xiaomi-pad6max-macos"
 
-DEFAULT_FALLBACK_DIR = SCRATCH / "assets/flashable-26C5035r/stage86-16k-noisland"
+DEFAULT_FALLBACK_DIR = SCRATCH / "assets/flashable-26C5035r/stage96-16k-fix"
 
 DEFAULT_KERNEL_ARGS = (
     "-v vc-text=1 kt_fixed_zones=120 use_contiguous_hint=0 "
@@ -39,16 +39,16 @@ DEFAULT_KERNEL_ARGS = (
     "offline-mobile-graphics-load=1 offline-mobile-graphics-client=1 "
     "offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 "
     "offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-phase=4 "
-    "aks=1 offline-hid-input=1 offline-hid-home=1 "
+    "aks=1 aks-data-identity=2 aks-keybag=1 offline-hid-input=1 offline-hid-home=1 "
     "touch=4 touch-hid=1 touch-poll=1 keyboard=1 keyboard-rails=1 keyboard-hall=1 "
     "backlight=1 panel-esd=1 wifi=1 wifi-smmu=1 dpu=2 dpu-scanout=2 "
     "cpufreq=4 cpufreq-mem-bcm=2 cpufreq-e-min=1200 vsync=120 vsync-fixed=1 "
     "gpu-perf=10 gpu-import-rw-coherent=1 ir3-debug=noaliastex "
-    "yudi-cdc=1 yudi-cdc-smmu=1 lite=1 "
+    "yudi-cdc=1 yudi-cdc-smmu=1 "
     "timebase-hz=24000000 smp=1 armcpu-spi-ipi=1 armcpu-self-ipi=1 "
     "data-persist=2 apfs-boot-shim=1 ethernet=1 no-lc=1 "
     "gpu-power=9 gpu-ttbr=1 gpu-metal=1 fb-gpu=1 fb-bgra=1 fb-half=2 gpu-addon=1 "
-    "ci-mps=0 ca-triple-buffer=1 buttons=1 platform-sleep=1"
+    "ci-mps=0 ca-triple-buffer=1 buttons=1 platform-sleep=1 cdsp=1 cam=1"
 )
 
 
@@ -130,12 +130,12 @@ def pack_boot_image(
         return f"/workspace/yudi/{rel}"
 
     gpu_addon = gpu_addon_override or (
-        SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v6-p16384/desktop-addon-bt-lean.bin"
+        SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v7-p16384/desktop-addon-bt-lean.bin"
         if page_size == 16384
         else SCRATCH / "assets/flashable-26C5035r/nativemetal-addon-v4-p4096/desktop-addon-bt-lean.bin"
     )
     trustcache = trustcache_override or (
-        SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v6-bt-audio16k-p16384.bin"
+        SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v7-bt-audio16k-npu-p16384.bin"
         if page_size == 16384
         else SCRATCH / "assets/flashable-26C5035r/trustcache-nativemetal-v4-bt-audio-p4096.bin"
     )
@@ -293,7 +293,7 @@ def main() -> int:
     ap.add_argument("--stage", required=True, help="Output stage folder name under assets/flashable-26C5035r/")
     ap.add_argument("--run-id", help="GitHub Actions run ID (self-hosted release OR macos-26 artifact)")
     ap.add_argument("--unprelinked", type=Path, help="Local path to mach.development.bcm2837.unstripped.noctf")
-    ap.add_argument("--adt", type=Path, default=SCRATCH / "assets/flashable-26C5035r/kernel-desktop-10g-pure-id.adt")
+    ap.add_argument("--adt", type=Path, default=SCRATCH / "assets/flashable-26C5035r/kernel-desktop-10g-pure-id-soc-bt-noisland-vnodes64k.adt")
     ap.add_argument("--kernel-args", default=DEFAULT_KERNEL_ARGS)
     ap.add_argument("--page-size", type=int, default=4096, choices=(4096, 16384))
     ap.add_argument("--gpu-addon", type=Path, default=None, help="Optional override path for desktop-addon.bin")

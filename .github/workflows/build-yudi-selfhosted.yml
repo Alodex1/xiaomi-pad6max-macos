@@ -466,6 +466,16 @@ jobs:
           for sm in drivers/ShengHidInput drivers/QcomDwc3 drivers/Ath12kWifi drivers/QcaBluetooth; do
             git_retry git -C UniXNU-sheng submodule update --init --depth 1 -- "$sm"
           done
+          # Pre-populate QcomCamera @ e84684dd8 via git_retry mirror rotation (SHENG_SHA 632d260 predates QcomCamera submodule)
+          QCAM_SHA="e84684dd850a3c9e4bd5dd3c1ed680af861c92af"
+          if [ ! -d .cache-qcom-camera/.git ]; then
+            rm -rf .cache-qcom-camera
+            git_retry git clone https://github.com/UniXNU/QcomCamera.git .cache-qcom-camera
+          else
+            git -C .cache-qcom-camera fetch --prune origin || true
+          fi
+          git -C .cache-qcom-camera checkout --force "$QCAM_SHA"
+          git -C .cache-qcom-camera clean -fdx
           # Pre-populate QcaBluetooth/out/linux/{btqca.c,btqca.h} via api.github.com (verified working on runner)
           mkdir -p UniXNU-sheng/drivers/QcaBluetooth/out/linux
           for f in btqca.c btqca.h; do

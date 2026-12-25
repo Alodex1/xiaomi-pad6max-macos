@@ -16,6 +16,8 @@ from yudi_patches import apply_replacements
 from yudi_patches.adsp import ADSP_REPLS
 from yudi_patches.backlight import BL_REPLS
 from yudi_patches.bluetooth import build_bluetooth
+from yudi_patches.buttons import BTN_REPLS
+from yudi_patches.camera import SMMU_BYPASS_H_REPLS, build_camera
 from yudi_patches.cpufreq_thermal import CF_REPLS, TH_HREPLS, TH_REPLS
 from yudi_patches.display_support import LEGACY_DISPLAY_SUPPORT_CPP
 from yudi_patches.keyboard import KBP_REPLS
@@ -264,7 +266,17 @@ if 'IODeviceMemory::withRange(0xae01000,0x8f000);' in nld_txt:
     )
 require('IODeviceMemory::withRange(0xae00000,0x84000);' in nld_txt, 'NativeLegacyDisplay.cpp missing yudi 16K-aligned MDP range 0xae00000+0x84000')
 
-ROT_HELPER = '''static bool copyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,const void *src,uint64_t srcLength,uint64_t srcStride,
+ROT_HELPER = '''extern "C" int sheng_dpu_vblank_register(void (*)(void *), void *) __attribute__((weak_import));
+extern "C" void sheng_dpu_vblank_arm(bool) __attribute__((weak_import));
+extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
+static IOInterruptEventSource *gYudiHwVsyncSource;
+static bool gYudiHwVsyncActive;
+static void yudiDpuVblankPrimaryIrq(void *) {
+    if (IOInterruptEventSource *src = __atomic_load_n(&gYudiHwVsyncSource, __ATOMIC_ACQUIRE)) {
+        src->interruptOccurred(nullptr, nullptr, 0);
+    }
+}
+static bool copyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,const void *src,uint64_t srcLength,uint64_t srcStride,
                             uint32_t width,uint32_t height,uint32_t rotOpt,bool swapped) {
     const uint32_t srcW=swapped?height:width, srcH=swapped?width:height;
     if(!width || !height || !srcW || !srcH || dstStride<uint64_t(width)*4 || srcStride<uint64_t(srcW)*4 ||
@@ -379,6 +391,92 @@ if 'copyRotatedBgra(' not in nld_txt:
         }'''
     require(old_xfer in nld_txt, 'NativeLegacyDisplay.cpp missing kickOnce transfer anchor')
     nld_txt = nld_txt.replace(old_xfer, new_xfer, 1)
+
+if 'hwVsyncTick()' not in nld_txt:
+    old_arm = '''    void armVsync() {
+        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
+        vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
+        vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
+    }'''
+    new_arm = '''    void armVsync() {
+        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
+        vsyncArmed=true;
+        if(gYudiHwVsyncActive && &sheng_dpu_vblank_arm) {
+            sheng_dpu_vblank_arm(true);
+            vsyncNext=mach_absolute_time()+vsyncInterval*3ull;
+            vsyncTimer->wakeAtTime(vsyncNext);
+            native_legacy_vsync_observed(0,vsyncHz);
+            return;
+        }
+        vsyncNext=mach_absolute_time()+vsyncInterval;
+        vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
+    }
+    void hwVsyncTick() {
+        if(!vsyncTimer)return;
+        if(!vsyncWanted()) {
+            if(&sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
+            vsyncTimer->cancelTimeout();
+            vsyncArmed=false;
+            native_legacy_vsync_observed(2,vsyncHz);
+            return;
+        }
+        const uint64_t now=mach_absolute_time();
+        const uint64_t irqAbs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0ull;
+        const uint64_t vblankAbs=(irqAbs && irqAbs<=now && (now-irqAbs)<=vsyncInterval)?irqAbs:now;
+        vsyncPllAnchor=vblankAbs;
+        native_legacy_vsync_notify(this,vblankAbs,mach_continuous_time(),vsyncInterval);
+        native_legacy_vsync_observed(1,vsyncHz);
+        vsyncArmed=true;
+        vsyncNext=now+vsyncInterval*3ull;
+        vsyncTimer->wakeAtTime(vsyncNext);
+        if(timedKickDeferred){timedKickDeferred=false;kickSwapQueue();}
+    }'''
+    old_start_vsync = '''        vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);'''
+    new_start_vsync = '''        vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);
+        if(&sheng_dpu_vblank_register && !gYudiHwVsyncSource) {
+            IOInterruptEventSource *hwSrc=IOInterruptEventSource::interruptEventSource(
+                this,[](OSObject *owner,IOInterruptEventSource *,int){
+                    static_cast<NativeLegacyDisplay *>(owner)->hwVsyncTick();
+                });
+            if(hwSrc && loop->addEventSource(hwSrc)==kIOReturnSuccess) {
+                __atomic_store_n(&gYudiHwVsyncSource,hwSrc,__ATOMIC_RELEASE);
+                if(sheng_dpu_vblank_register(&yudiDpuVblankPrimaryIrq,this)==0) {
+                    gYudiHwVsyncActive=true;
+                } else {
+                    __atomic_store_n(&gYudiHwVsyncSource,nullptr,__ATOMIC_RELEASE);
+                    loop->removeEventSource(hwSrc);
+                    hwSrc->release();
+                }
+            } else {
+                OSSafeReleaseNULL(hwSrc);
+            }
+        }'''
+    old_stop_vsync = '''    void stopVsync() {
+        if(latchTimer)latchTimer->cancelTimeout();'''
+    new_stop_vsync = '''    void stopVsync() {
+        if(gYudiHwVsyncActive && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
+        if(gYudiHwVsyncSource) {
+            IOInterruptEventSource *hwSrc=__atomic_exchange_n(&gYudiHwVsyncSource,nullptr,__ATOMIC_ACQ_REL);
+            if(hwSrc) {
+                if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(hwSrc);
+                hwSrc->release();
+            }
+            gYudiHwVsyncActive=false;
+        }
+        if(latchTimer)latchTimer->cancelTimeout();'''
+    old_htotal = 'uint32_t hTotal=width+160,vTotal=height+23;'
+    new_htotal = 'uint32_t hTotal=width+((width>=2800 && hz>=120)?112:160),vTotal=height+23;'
+    old_hblank = 'const uint32_t hBlank=160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;'
+    new_hblank = 'const uint32_t hBlank=(width>=2800 && hz>=120)?112:160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;'
+    for old_v, new_v in (
+        (old_arm, new_arm),
+        (old_start_vsync, new_start_vsync),
+        (old_stop_vsync, new_stop_vsync),
+        (old_htotal, new_htotal),
+        (old_hblank, new_hblank),
+    ):
+        require(old_v in nld_txt, f'NativeLegacyDisplay.cpp missing vsync/edid anchor: {old_v[:60]!r}')
+        nld_txt = nld_txt.replace(old_v, new_v, 1)
 
 nld_src.write_text(nld_txt)
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'], text=True), end='')
@@ -535,6 +633,40 @@ if QBT_DIR.is_dir():
         'sheng_bluetooth_probe();',
         1,
     )
+CAM_DIR = DEVICE / 'drivers/QcomCamera'
+if (CAM_DIR / 'include/QcomCamPipeline.h').is_file():
+    if 'sheng_camera_probe' in probe_txt:
+        require('extern "C" void sheng_camera_probe(void) __attribute__((weak_import));' in probe_txt,
+                'LegacyDisplayProbe.cpp missing sheng_camera_probe weak_import declaration')
+        require('if (sheng_camera_probe) sheng_camera_probe();' in probe_txt,
+                'LegacyDisplayProbe.cpp missing sheng_camera_probe call')
+        probe_txt = probe_txt.replace(
+            'extern "C" void sheng_camera_probe(void) __attribute__((weak_import));',
+            'extern "C" void sheng_camera_probe(void);',
+            1,
+        )
+        probe_txt = probe_txt.replace(
+            'if (sheng_camera_probe) sheng_camera_probe();',
+            'sheng_camera_probe();',
+            1,
+        )
+    else:
+        require('extern "C" void sheng_video_probe(void) __attribute__((weak_import));' in probe_txt,
+                'LegacyDisplayProbe.cpp missing sheng_video_probe anchor for sheng_camera_probe decl')
+        require('if (sheng_video_probe) sheng_video_probe();' in probe_txt,
+                'LegacyDisplayProbe.cpp missing sheng_video_probe anchor for sheng_camera_probe call')
+        probe_txt = probe_txt.replace(
+            'extern "C" void sheng_video_probe(void) __attribute__((weak_import));',
+            'extern "C" void sheng_video_probe(void) __attribute__((weak_import));\n'
+            'extern "C" void sheng_camera_probe(void);',
+            1,
+        )
+        probe_txt = probe_txt.replace(
+            'if (sheng_video_probe) sheng_video_probe();',
+            'if (sheng_video_probe) sheng_video_probe();\n'
+            '    sheng_camera_probe();',
+            1,
+        )
 probe_src.write_text(probe_txt)
 compile_cpp(probe_src, OUT / 'LegacyDisplayProbe.o')
 
@@ -709,11 +841,24 @@ hid_src_orig = DEVICE / 'drivers/ShengHidInput/NativeHidInput.cpp'
 require(hid_src_orig.is_file(), f'Missing {hid_src_orig}')
 hid_src = HID_OUT / 'NativeHidInput.cpp'
 hid_txt = hid_src_orig.read_text()
-# Patch panel dimensions from sheng (3048x2032) to yudi (2880x1800)
+# Patch panel dimensions from sheng (3048x2032) to yudi (2880x1800), split Consumer Control Report 2
+# into its own top-level Application Collection (0x0C, 0x01) for macOS Volume Up/Down/Power, and keep
+# touchEnabled false on the keyboard+consumer device when touch-split=1 so digitizer properties stay on
+# the separate Offline touch digitizer instance.
 for old, new in [
+    ('    0x75,0x08,0x95,0x06,0x81,0x00,\n'
+     '    0x85,0x02,0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,',
+     '    0x75,0x08,0x95,0x06,0x81,0x00,0xc0,\n'
+     '    0x05,0x0c,0x09,0x01,0xa1,0x01,\n'
+     '    0x85,0x02,0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,'),
     ('48*65536/3048,kEdgeY=48*65536/2032', '48*65536/2880,kEdgeY=48*65536/1800'),
     ('transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320)',
      'transformCoordinate(xs[i],28800),y=transformCoordinate(ys[i],18000)'),
+    ('        unsigned touch=0;\n'
+     '        touchEnabled=PE_parse_boot_argn("touch-hid",&touch,sizeof(touch)) && touch==1;',
+     '        unsigned touch=0,split=1;\n'
+     '        PE_parse_boot_argn("touch-split",&split,sizeof(split));\n'
+     '        touchEnabled=!touchOnly && split==0 && PE_parse_boot_argn("touch-hid",&touch,sizeof(touch)) && touch==1;'),
     # touch-props=N (diagnostic, default 0): bit0 drops the Built-In property, bit1 DisplayIntegrated, bit2 DigitizerCollectionDispatch.
     # Taps are absolute but drags behave like a transposed trackpad delta; these properties decide how macOS treats the digitizer.
     ('if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);}',
@@ -727,6 +872,7 @@ compile_cpp(hid_src, HID_OUT / 'NativeHidInput.o', (
     '-I', str(hid_inc),
     '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers',
     '-DNATIVE_HID_SOURCE_API=1',
+    '-DXNU_TARGET_OS_OSX=1',
     '-mgeneral-regs-only',
 ))
 # SM8475 (yudi) Nanosic 803 magnetic keyboard + native Apple Multitouch Trackpad (MTCompactV7 FIFO)
@@ -831,9 +977,12 @@ compile_cpp(kbp_src, KBD_OUT / 'KeyboardProbe.o', (
 ))
 print('Keyboard: compiled SM8475 yudi Nanosic 803 magnetic keyboard + trackpad (QUP1 SE5 @ 0xa94000, SPI 358)')
 
-compile_cpp(KITS / 'HidInputProbe.cpp', HID_OUT / 'HidInputProbe.o')
+compile_cpp(KITS / 'HidInputProbe.cpp', HID_OUT / 'HidInputProbe.o', ('-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only'))
 compile_cpp(KITS / 'YudiTouchProbe.cpp', HID_OUT / 'YudiTouchProbe.o', ('-mgeneral-regs-only',))
-compile_cpp(KITS / 'ButtonProbe.cpp', HID_OUT / 'ButtonProbe.o', ('-I', str(KITS), '-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only'))
+btn_src = HID_OUT / 'ButtonProbe.cpp'
+btn_txt = apply_replacements((KITS / 'ButtonProbe.cpp').read_text(), BTN_REPLS, 'ButtonProbe.cpp')
+btn_src.write_text(btn_txt)
+compile_cpp(btn_src, HID_OUT / 'ButtonProbe.o', ('-I', str(KITS), '-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only'))
 
 # SM8475 (yudi) Platform Deep Sleep (lid GPIO 10 + power key SPMI PDC pin 1 / SPI 481).
 # capep.dts pinctrl@f000000: 210 GPIOs, summary SPI 208 (0xd0), qcom,gpios-reserved = 28..31 AND 36..39.
@@ -1143,6 +1292,8 @@ print('CpuFreq+Thermal+DPU: compiled SM8475 3-cluster EPSS governor + L3 DCVS + 
 # Firmware is read live from the device's own UFS modem_a/modem_b FAT partition ("modem:adsp") via AdspFirmware.c.
 ADSP_OUT = OUT / 'adsp-battery'
 ADSP_OUT.mkdir(parents=True, exist_ok=True)
+smmu_byp = (KITS / 'SmmuBypass.h').read_text()
+(ADSP_OUT / 'SmmuBypass.h').write_text(apply_replacements(smmu_byp, SMMU_BYPASS_H_REPLS, 'SmmuBypass.h'))
 adsp_src = ADSP_OUT / 'AdspProbe.cpp'
 adsp_txt = (KITS / 'AdspProbe.cpp').read_text()
 adsp_txt = apply_replacements(adsp_txt, ADSP_REPLS, 'AdspProbe.cpp')
@@ -1171,7 +1322,7 @@ int yudi_modem_probe(char *out, size_t cap)
         "image/qca6490/amss20.bin", "image/qca6490/amss.bin", "image/qca6490/m3.bin",
         "image/qca6490/regdb.bin", "image/qca6490/bdwlan.elf", "image/qca6490/board-2.bin",
         "image/amss20.bin", "image/amss.bin", "image/m3.bin", "image/regdb.bin",
-        "image/bdwlan.elf", "image/wlanmdsp.mbn", "image/adsp.mdt"
+        "image/bdwlan.elf", "image/wlanmdsp.mbn", "image/adsp.mdt", "image/cdsp.mdt"
     };
     size_t pos = 0;
     int found = 0;
@@ -1215,6 +1366,11 @@ int yudi_modem_read_file(const char *relpath, uint8_t **data, size_t *size)
 
 compile_cpp(adsp_src, ADSP_OUT / 'AdspProbe.o', ('-I', str(ADSP_OUT), '-I', str(KITS), '-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only', '-Wno-unused-function'))
 compile_cpp(KITS / 'YudiHwProbe.cpp', ADSP_OUT / 'YudiHwProbe.o', ('-I', str(ADSP_OUT), '-I', str(KITS), '-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only', '-Wno-unused-function'))
+compile_cpp(KITS / 'YudiCdspService.cpp', ADSP_OUT / 'YudiCdspService.o', ('-I', str(ADSP_OUT), '-I', str(KITS), '-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only', '-Wno-unused-function'))
+cdsp_svc_late = ADSP_OUT / 'YudiCdspService.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_YudiCdspService.cpp',
+     ADSP_OUT / 'YudiCdspService.o', cdsp_svc_late])
+print('NPU: compiled SM8475 Hexagon v69 CDSP NPU (PAS 18 + Stage-1 SMMU zero-copy tensors + YudiCdspNpuUserClient)')
 
 # Track 1: SM8475 read-only battery driver (YudiBattmgr + YudiBatteryProbe + YudiBattery.late.o)
 BATT_OUT = OUT / 'yudi-battery'
@@ -1281,7 +1437,28 @@ bt_objs = build_bluetooth(
     compile_cpp_fn=compile_cpp,
 )
 
-print('Four-track build: ADSP (polled-IPCC ph14) + Battery (YudiBattery) + Audio (8xCS35L43+4xDMIC) + Wi-Fi (YudiWifiPlatform) + BT (WCN6855 opt-in)')
+# Track 5: SM8475 Titan 680 CAMSS (Front Sony IMX596 + Rear Samsung S5KJN1) + pure-kernel Virtual UVC 1.1
+cam_objs = build_camera(
+    out_root=OUT,
+    root_dir=ROOT,
+    device_dir=DEVICE,
+    kits_dir=KITS,
+    cam_src_dir=CAM_DIR,
+    abi_sha256=abi['kernelcache_sha256'],
+    triple=TRIPLE,
+    sdk=sdk,
+    llvm_dir=llvm,
+    slide=slide,
+    py_exe=sys.executable,
+    run_fn=run,
+    require_fn=require,
+    compile_cpp_fn=compile_cpp,
+    object_symbols_fn=object_symbols,
+    object_vtable_fn=object_vtable,
+    discriminator_fn=discriminator,
+)
+
+print('Six-track build: ADSP+CDSP NPU (PAS 1 + PAS 18) + Battery + Audio (8xCS35L43+4xDMIC) + Wi-Fi + BT + Camera (IMX596+S5KJN1 UVC 1.1)')
 
 # 4. Archive everything into libNativeLegacyDisplay.late.a
 archive = OUT / 'libNativeLegacyDisplay.late.a'
@@ -1299,10 +1476,10 @@ run(['xcrun', 'ar', 'rcs', archive,
      BL_OUT / 'GeniI2c.o', BL_OUT / 'BacklightProbe.o', BL_OUT / 'YudiPanelEsd.o', bl_late,
      USB_OUT / 'QcomRpmh.o', usb_late, USB_OUT / 'usb-bindings.o', USB_OUT / 'usb-addresses.o', USB_OUT / 'YudiUsbCdc.o', USB_OUT / 'UsbProbe.o',
      CF_OUT / 'CpuFreqProbe.o', CF_OUT / 'ThermalProbe.o', CF_OUT / 'DisplayTimingProbe.o', CF_OUT / 'YudiDpuVblank.o',
-     ADSP_OUT / 'AdspProbe.o', ADSP_OUT / 'YudiHwProbe.o', *adsp_c_objs,
+     ADSP_OUT / 'AdspProbe.o', ADSP_OUT / 'YudiHwProbe.o', cdsp_svc_late, *adsp_c_objs,
      BATT_OUT / 'YudiBattmgr.o', BATT_OUT / 'YudiBatteryProbe.o', batt_late,
      AUDIO_OUT / 'YudiCs35l43.o', AUDIO_OUT / 'YudiAudioReach.o', AUDIO_OUT / 'ShengGpr.o', AUDIO_OUT / 'YudiAudioProbe.o', audio_late,
-     *wifi_objs, *bt_objs])
+     *wifi_objs, *bt_objs, *cam_objs])
 
 sources = [
     ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',

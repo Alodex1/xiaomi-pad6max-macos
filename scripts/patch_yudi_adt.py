@@ -18,6 +18,17 @@ NOTCH_PROPERTIES = (
     "has-round-cornered-mac-display",
 )
 
+MACOS27_TEXT_FIXUPS = (
+    b"dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5\x00"
+    b"dyld_shared_cache_arm64e.03,5dfde50,c332082a,e303162a\x00"
+    b"appstoreagent,6d3388,412a009021801f91,c12a009021803391\x00"
+    b"dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294\x00"
+    b"MenuBarAgent,cf9698,04b00094,20008052\x00"
+    b"MenuBarAgent,cff278,0c990094,20008052\x00"
+    b"MenuBarAgent,57e134,55b40094,20008052\x00"
+    b"MenuBarAgent,583d94,3d9d0094,20008052\x00"
+)
+
 
 @dataclass
 class AdtNode:
@@ -142,6 +153,11 @@ def main() -> int:
         help="Set /defaults/kern.maxvnodes (e.g. 65536 to double hot VFS vnode cache for faster app launches)",
     )
     ap.add_argument(
+        "--macos27-text-fixups",
+        action="store_true",
+        help="Install all 26C5035r signed-text fixups (QuartzCore BGRA/clone, appstoreagent Data catalog, Launchpad ATX, and zero-cutout MenuBarAgent CenterHUD)",
+    )
+    ap.add_argument(
         "--verify-roundtrip",
         action="store_true",
         help="Verify lossless parse -> serialize byte identity before patching",
@@ -201,6 +217,14 @@ def main() -> int:
             root.children.append(defaults)
         defaults.set_property("kern.maxvnodes", struct.pack("<I", args.maxvnodes))
         print(f"Set /defaults/kern.maxvnodes={args.maxvnodes}")
+
+    if args.macos27_text_fixups:
+        chosen = root.find("/chosen")
+        if chosen is None:
+            chosen = AdtNode(properties=[("name", 0, b"chosen\x00")])
+            root.children.append(chosen)
+        chosen.set_property("text-fixups", MACOS27_TEXT_FIXUPS)
+        print(f"Set /chosen/text-fixups ({len(MACOS27_TEXT_FIXUPS)} bytes, 8 entries)")
 
     if args.output is not None:
         out_bytes = serialize_adt(root)

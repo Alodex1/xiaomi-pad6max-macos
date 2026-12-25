@@ -49,6 +49,16 @@ constexpr unsigned kPinReset     = 0u;
 constexpr unsigned kPinEsd0      = 20u;
 constexpr unsigned kPinEsd1      = 116u;
 
+// SM8475 TLMM per-pin interrupt latch registers (INTR_ENABLE=0 & INTR_TARGET_PROC=7 [NONE],
+// so GIC SPI 208 shared with NT36532 touch GPIO 21 is NEVER asserted, while INTR_RAW_STATUS_EN=1
+// latches any sub-50ms rising edge on GPIO 20 / GPIO 116 into GPIO_INTR_STATUS[0]!).
+constexpr uint32_t kGpioCfgOff              = 0x0000u;
+constexpr uint32_t kGpioInOutOff            = 0x0004u;
+constexpr uint32_t kGpioIntrCfgOff          = 0x0008u;
+constexpr uint32_t kGpioIntrStatusOff       = 0x000cu;
+constexpr uint32_t kIntrCfgClearMask        = (1u << 8) | (7u << 5) | (1u << 4) | (3u << 2) | (1u << 1) | 1u;
+constexpr uint32_t kIntrCfgRisingLatchNoIrq = (7u << 5) | (1u << 4) | (1u << 2) | (1u << 1); // 0x00f6u
+
 // Qualcomm DSI 6G v2.x register offsets (SM8475, +4 shift over dsi.xml base)
 constexpr uint32_t kDsiCtrl      = 0x0004u;
 constexpr uint32_t kDsiStatus    = 0x0008u;
@@ -116,6 +126,7 @@ struct PanelEsdState {
     uint32_t bootDmaOff0 = 0;
     uint32_t lastEsdMask = 0;
     uint32_t esdPulses = 0;
+    uint32_t edgeLatches = 0;
     uint32_t maxStreak = 0;
     uint32_t recovering = 0;
     uint32_t pwmArmed = 0;
@@ -140,6 +151,31 @@ inline void gpioOut(unsigned pin, bool high) {
     cfg = (cfg & ~0x3cu) | (1u << 9); // func=0 (GPIO), OE=1
     wr32(gPanel.tlmm.va, pin * 0x1000u, cfg);
     wr32(gPanel.tlmm.va, pin * 0x1000u + 4u, high ? 2u : 0u);
+}
+
+inline void clearEsdLatch(unsigned pin) {
+    if (!gPanel.tlmm.va) return;
+    wr32(gPanel.tlmm.va, pin * 0x1000u + kGpioIntrStatusOff, 0u);
+}
+
+inline void armEsdRisingLatch(unsigned pin) {
+    if (!gPanel.tlmm.va) return;
+    const uint32_t base = pin * 0x1000u;
+    uint32_t gcfg = rd32(gPanel.tlmm.va, base + kGpioCfgOff);
+    gcfg &= ~((1u << 9) | 0x3cu); // FUNC_SEL=0 (GPIO), OE=0 (input), preserve pull
+    wr32(gPanel.tlmm.va, base + kGpioCfgOff, gcfg);
+    uint32_t icfg = rd32(gPanel.tlmm.va, base + kGpioIntrCfgOff);
+    icfg = (icfg & ~kIntrCfgClearMask) | kIntrCfgRisingLatchNoIrq; // 0x00f6: INTR_ENABLE=0!
+    wr32(gPanel.tlmm.va, base + kGpioIntrCfgOff, icfg);
+    wr32(gPanel.tlmm.va, base + kGpioIntrStatusOff, 0u);
+}
+
+inline uint32_t takeEsdEdge(unsigned pin) {
+    if (!gPanel.tlmm.va) return 0u;
+    const uint32_t off = pin * 0x1000u + kGpioIntrStatusOff;
+    if ((rd32(gPanel.tlmm.va, off) & 1u) == 0u) return 0u;
+    wr32(gPanel.tlmm.va, off, 0u);
+    return 1u;
 }
 
 bool waitDsiIdle(volatile uint32_t *dsi, uint32_t mask, unsigned loops) {
@@ -395,6 +431,8 @@ int doRecover() {
         if (vidDone && gpioIn(kPinEsd0) == 0u && gpioIn(kPinEsd1) == 0u) break;
         IOSleep(1);
     }
+    clearEsdLatch(kPinEsd0);
+    clearEsdLatch(kPinEsd1);
     // Clear transient MDP underrun sticky bits generated while INTF_1/2 were paused/restarting
     if (gPanel.mdp.va) {
         const uint32_t st = rd32(gPanel.mdp.va, kMdpIntrStat);
@@ -424,14 +462,16 @@ int doRecover() {
 void panelEsdWorker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "yudi-panel-esd");
     unsigned highStreak = 0;
+    uint32_t pulseMask = 0u;
     unsigned pwmPollDiv = 0;
     unsigned pwmZeroStreak = 0;
     unsigned pwmRetryCount = 0;
     int32_t prevBl = -1;
     for (;;) {
-        IOSleep(50);
+        IOSleep(25);
         if (__atomic_load_n(&gPanel.recovering, __ATOMIC_ACQUIRE) != 0u) {
             highStreak = 0;
+            pulseMask = 0u;
             pwmZeroStreak = 0;
             continue;
         }
@@ -443,46 +483,69 @@ void panelEsdWorker(void *, wait_result_t) {
                             (yudi_backlight_is_asleep && yudi_backlight_is_asleep() != 0);
         // Detect display wake (backlight 0 -> >0) and verify NT36532 touch firmware survived sleep
         if (prevBl == 0 && curBl > 0) {
+            clearEsdLatch(kPinEsd0);
+            clearEsdLatch(kPinEsd1);
+            highStreak = 0;
+            pulseMask = 0u;
             if (yudi_touch_check_alive) yudi_touch_check_alive();
             pwmRetryCount = 0;
             pwmZeroStreak = 0;
-            pwmPollDiv = 19u; // Check PWM_OUT on the next 50ms tick after wake
+            pwmPollDiv = 39u; // Check PWM_OUT on the next 25ms tick after wake
         }
         prevBl = curBl;
         if (!gPanel.enabled) continue;
         // Never trigger panel reset while the display is intentionally asleep or dimmed below active floor
         if (asleep) {
+            clearEsdLatch(kPinEsd0);
+            clearEsdLatch(kPinEsd1);
             highStreak = 0;
+            pulseMask = 0u;
             pwmZeroStreak = 0;
             continue;
         }
-        const uint32_t e0 = gpioIn(kPinEsd0);
-        const uint32_t e1 = gpioIn(kPinEsd1);
-        if (e0 || e1) {
-            if (highStreak == 0u) gPanel.esdPulses++;
-            gPanel.lastEsdMask = (e1 << 1) | e0;
-            ++highStreak;
-            if (highStreak > gPanel.maxStreak) gPanel.maxStreak = highStreak;
-            // CSOT m80_42_02_0a NT36532E uses irq_check on GPIO 20 & GPIO 116: when TCON protection trips,
-            // ESD_ERR pulses HIGH for ~0.15s..0.8s before dropping back to 0 once TCON blanks.
-            // 3 x 50ms (100..150ms sustained HIGH) filters sub-100ms electrical spikes while catching
-            // every short NT36532E ESD_ERR fault pulse 20x faster than the old 3.0s debounce.
-            if (highStreak >= 3u) {
+        const uint32_t lv0 = gpioIn(kPinEsd0);
+        const uint32_t lv1 = gpioIn(kPinEsd1);
+        const uint32_t ed0 = takeEsdEdge(kPinEsd0);
+        const uint32_t ed1 = takeEsdEdge(kPinEsd1);
+        const uint32_t liveMask = (lv1 << 1) | lv0;
+        const uint32_t edgeMask = (ed1 << 1) | ed0;
+        if (edgeMask) gPanel.edgeLatches++;
+        if (liveMask || edgeMask) {
+            if (highStreak == 0u && pulseMask == 0u) gPanel.esdPulses++;
+            pulseMask |= (liveMask | edgeMask);
+            gPanel.lastEsdMask = pulseMask;
+            if (liveMask) {
+                ++highStreak;
+                if (highStreak > gPanel.maxStreak) gPanel.maxStreak = highStreak;
+            }
+            // Recover immediately (<25ms detection -> ~240ms total) on ANY dual-chip fault
+            // (pulseMask == 3: both GPIO 20 & GPIO 116 pulsed HIGH, even a 60..95ms video ESD pulse
+            // that already dropped back to 0!), OR on a single-chip pulse confirmed across >=25ms.
+            const bool dualChipFault = (pulseMask == 3u);
+            const bool singleChipSustained = (highStreak >= 2u) || (edgeMask != 0u && liveMask != 0u);
+            if (dualChipFault || singleChipSustained) {
                 const int rc = doRecover();
-                IOLog("YudiPanelEsd: recover #%u rc=%d esd=(%u,%u) mask=%u pulses=%u\n",
-                      gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask, gPanel.esdPulses);
-                IOSleep(1500);
+                clearEsdLatch(kPinEsd0);
+                clearEsdLatch(kPinEsd1);
+                IOLog("YudiPanelEsd: recover #%u rc=%d esd=(%u,%u) edge=%u mask=%u pulses=%u\n",
+                      gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1),
+                      edgeMask, gPanel.lastEsdMask, gPanel.esdPulses);
+                IOSleep(800);
+                clearEsdLatch(kPinEsd0);
+                clearEsdLatch(kPinEsd1);
                 highStreak = 0;
+                pulseMask = 0u;
                 pwmZeroStreak = 0;
             }
             continue;
         }
         highStreak = 0;
+        pulseMask = 0u;
 
         // Secondary silent-blackout detector: strictly gated behind panel-esd=2 so under default
         // panel-esd=1, ZERO periodic polledXfer/restoreEngine I2C traffic touches KTZ8866 buses
         // (KTZ8866 BL_CFG1 bit 0 PWM_ENABLE is cleared at boot so CABC PWM_OUT cannot black out LEDs).
-        if (gPanel.enabled >= 2u && yudi_backlight_pwm_read && (++pwmPollDiv >= 20u)) {
+        if (gPanel.enabled >= 2u && yudi_backlight_pwm_read && (++pwmPollDiv >= 40u)) {
             pwmPollDiv = 0;
             uint32_t pa = 0, pb = 0, ca = 0, cb = 0;
             if (yudi_backlight_pwm_read(&pa, &pb, &ca, &cb) == 0) {
@@ -541,6 +604,8 @@ extern "C" void yudi_panel_esd_start(void) {
         gPanel.lastRc = -11;
         return;
     }
+    armEsdRisingLatch(kPinEsd0);
+    armEsdRisingLatch(kPinEsd1);
     gPanel.started = 1u;
     thread_t th = nullptr;
     if (kernel_thread_start(panelEsdWorker, nullptr, &th) == KERN_SUCCESS && th)
@@ -567,9 +632,9 @@ extern "C" size_t yudi_panel_esd_info(char *buf, size_t cap) {
     const uint32_t ic0 = gPanel.dsi0.va ? rd32(gPanel.dsi0.va, kDsiIntCtrl) : 0u;
     const uint32_t mdpSt = gPanel.mdp.va ? rd32(gPanel.mdp.va, kMdpIntrStat) : 0u;
     int n = snprintf(buf, cap,
-        "panel st=%u en=%u esd=(%u,%u) mask=%u pulses=%u max_s=%u rec=%u rc=%d pwm=(%u,%u) arm=%u prec=%u dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x mdp_st=%x dma_pa=%x\r\n",
+        "panel st=%u en=%u esd=(%u,%u) mask=%u pulses=%u edges=%u max_s=%u rec=%u rc=%d pwm=(%u,%u) arm=%u prec=%u dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x mdp_st=%x dma_pa=%x\r\n",
         gPanel.started, gPanel.enabled, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask,
-        gPanel.esdPulses, gPanel.maxStreak,
+        gPanel.esdPulses, gPanel.edgeLatches, gPanel.maxStreak,
         gPanel.recoveries, gPanel.lastRc, gPanel.lastPwmA, gPanel.lastPwmB, gPanel.pwmArmed, gPanel.pwmRecoveries,
         d0c, d0s, d1c, d1s, dm0, ic0,
         gPanel.bootClkCtrl[0], gPanel.bootLaneCtrl[0], mdpSt, static_cast<uint32_t>(kCmdDmaPhys));

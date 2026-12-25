@@ -70,9 +70,14 @@ static inline uint32_t qcom_fastrpc_meta_size(uint32_t nscalars)
         sizeof(uint32_t));
 }
 
+static inline uint64_t qcom_fastrpc_iova_sid(uint64_t pa, uint64_t sid_idx)
+{
+    return ((sid_idx & 0xffull) << 32) | (pa & 0xffffffffull);
+}
+
 static inline uint64_t qcom_fastrpc_iova(uint64_t pa)
 {
-    return (QCOM_FASTRPC_SID_INDEX << 32) | (pa & 0xffffffffull);
+    return qcom_fastrpc_iova_sid(pa, QCOM_FASTRPC_SID_INDEX);
 }
 
 static inline int qcom_fastrpc_parse_rsp(const uint8_t *data, uint32_t len, uint64_t *out_ctx, int32_t *out_rv)
@@ -84,8 +89,9 @@ static inline int qcom_fastrpc_parse_rsp(const uint8_t *data, uint32_t len, uint
     return 0;
 }
 
-static inline int qcom_fastrpc_build_attach_pd(
-    uint8_t *page_va, uint64_t page_pa, uint32_t seq, int32_t client_id, uint32_t pd, QcomFastrpcMsg *out_msg)
+static inline int qcom_fastrpc_build_attach_pd_sid(
+    uint8_t *page_va, uint64_t page_pa, uint64_t sid_idx,
+    uint32_t seq, int32_t client_id, uint32_t pd, QcomFastrpcMsg *out_msg)
 {
     if (!page_va || !page_pa || !out_msg || (page_pa & (QCOM_FASTRPC_PAGE_SIZE - 1u)) != 0u) return -1;
     for (uint32_t i = 0; i < QCOM_FASTRPC_PAGE_SIZE; ++i) page_va[i] = 0;
@@ -97,7 +103,7 @@ static inline int qcom_fastrpc_build_attach_pd(
     QcomFastrpcRemoteBuf *rpra = (QcomFastrpcRemoteBuf *)page_va;
     QcomFastrpcInvokeBuf *list = (QcomFastrpcInvokeBuf *)(rpra + 1);
     QcomFastrpcPhyPage   *pgs  = (QcomFastrpcPhyPage *)(list + 1);
-    const uint64_t iova = qcom_fastrpc_iova(page_pa);
+    const uint64_t iova = qcom_fastrpc_iova_sid(page_pa, sid_idx);
 
     rpra[0].pv  = (uint64_t)arg_off;
     rpra[0].len = sizeof(int32_t);
@@ -118,14 +124,21 @@ static inline int qcom_fastrpc_build_attach_pd(
     return 0;
 }
 
+static inline int qcom_fastrpc_build_attach_pd(
+    uint8_t *page_va, uint64_t page_pa, uint32_t seq, int32_t client_id, uint32_t pd, QcomFastrpcMsg *out_msg)
+{
+    return qcom_fastrpc_build_attach_pd_sid(page_va, page_pa, QCOM_FASTRPC_SID_INDEX, seq, client_id, pd, out_msg);
+}
+
 static inline int qcom_fastrpc_build_attach_sns(
     uint8_t *page_va, uint64_t page_pa, uint32_t seq, int32_t client_id, QcomFastrpcMsg *out_msg)
 {
     return qcom_fastrpc_build_attach_pd(page_va, page_pa, seq, client_id, QCOM_FASTRPC_PD_SENSORS, out_msg);
 }
 
-static inline int qcom_fastrpc_build_remotectl_open(
-    uint8_t *page_va, uint64_t page_pa, uint32_t seq, int32_t client_id, uint32_t pd,
+static inline int qcom_fastrpc_build_remotectl_open_sid(
+    uint8_t *page_va, uint64_t page_pa, uint64_t sid_idx,
+    uint32_t seq, int32_t client_id, uint32_t pd,
     const char *name, uint32_t *out0_off_ret, QcomFastrpcMsg *out_msg)
 {
     if (!page_va || !page_pa || !name || !out_msg || (page_pa & (QCOM_FASTRPC_PAGE_SIZE - 1u)) != 0u) return -1;
@@ -145,7 +158,7 @@ static inline int qcom_fastrpc_build_remotectl_open(
     QcomFastrpcRemoteBuf *rpra = (QcomFastrpcRemoteBuf *)page_va;
     QcomFastrpcInvokeBuf *list = (QcomFastrpcInvokeBuf *)(rpra + 4);
     QcomFastrpcPhyPage   *pgs  = (QcomFastrpcPhyPage *)(list + 4);
-    const uint64_t iova = qcom_fastrpc_iova(page_pa);
+    const uint64_t iova = qcom_fastrpc_iova_sid(page_pa, sid_idx);
 
     rpra[0].pv = off0; rpra[0].len = 8u;
     rpra[1].pv = off1; rpra[1].len = str_bytes;
@@ -177,13 +190,22 @@ static inline int qcom_fastrpc_build_remotectl_open(
     return 0;
 }
 
-static inline int qcom_fastrpc_build_invoke0(
+static inline int qcom_fastrpc_build_remotectl_open(
     uint8_t *page_va, uint64_t page_pa, uint32_t seq, int32_t client_id, uint32_t pd,
+    const char *name, uint32_t *out0_off_ret, QcomFastrpcMsg *out_msg)
+{
+    return qcom_fastrpc_build_remotectl_open_sid(
+        page_va, page_pa, QCOM_FASTRPC_SID_INDEX, seq, client_id, pd, name, out0_off_ret, out_msg);
+}
+
+static inline int qcom_fastrpc_build_invoke0_sid(
+    uint8_t *page_va, uint64_t page_pa, uint64_t sid_idx,
+    uint32_t seq, int32_t client_id, uint32_t pd,
     uint32_t handle, uint32_t mid, QcomFastrpcMsg *out_msg)
 {
     if (!page_va || !page_pa || !out_msg || (page_pa & (QCOM_FASTRPC_PAGE_SIZE - 1u)) != 0u) return -1;
     for (uint32_t i = 0; i < QCOM_FASTRPC_PAGE_SIZE; ++i) page_va[i] = 0;
-    const uint64_t iova = qcom_fastrpc_iova(page_pa);
+    const uint64_t iova = qcom_fastrpc_iova_sid(page_pa, sid_idx);
 
     out_msg->client_id = client_id;
     out_msg->tid       = client_id;
@@ -191,6 +213,93 @@ static inline int qcom_fastrpc_build_invoke0(
     out_msg->handle    = handle;
     out_msg->sc        = QCOM_FASTRPC_SCALARS(mid, 0u, 0u);
     out_msg->addr      = iova;
+    out_msg->size      = QCOM_FASTRPC_PAGE_SIZE;
+    return 0;
+}
+
+static inline int qcom_fastrpc_build_invoke0(
+    uint8_t *page_va, uint64_t page_pa, uint32_t seq, int32_t client_id, uint32_t pd,
+    uint32_t handle, uint32_t mid, QcomFastrpcMsg *out_msg)
+{
+    return qcom_fastrpc_build_invoke0_sid(
+        page_va, page_pa, QCOM_FASTRPC_SID_INDEX, seq, client_id, pd, handle, mid, out_msg);
+}
+
+static inline int qcom_fastrpc_build_invoke_1in_1out_sid(
+    uint8_t *page_va, uint64_t page_pa, uint64_t meta_sid_idx,
+    uint32_t seq, int32_t client_id, uint32_t pd,
+    uint32_t handle, uint32_t mid,
+    const void *in_ptr, uint32_t in_len, uint64_t ext_in_iova,
+    uint32_t out_len, uint64_t ext_out_iova, uint32_t *inline_out_off,
+    QcomFastrpcMsg *out_msg)
+{
+    if (!page_va || !page_pa || !out_msg || (page_pa & (QCOM_FASTRPC_PAGE_SIZE - 1u)) != 0u) return -1;
+    const uint32_t in_cnt  = in_len ? 1u : 0u;
+    const uint32_t out_cnt = out_len ? 1u : 0u;
+    const uint32_t nsc     = in_cnt + out_cnt;
+    if (nsc == 0u) {
+        if (inline_out_off) *inline_out_off = 0u;
+        return qcom_fastrpc_build_invoke0_sid(page_va, page_pa, meta_sid_idx, seq, client_id, pd, handle, mid, out_msg);
+    }
+    for (uint32_t i = 0; i < QCOM_FASTRPC_PAGE_SIZE; ++i) page_va[i] = 0;
+    const uint32_t metalen = qcom_fastrpc_meta_size(nsc);
+    uint32_t cur_off = qcom_fastrpc_align_up(metalen, QCOM_FASTRPC_ALIGN);
+    const uint64_t meta_iova = qcom_fastrpc_iova_sid(page_pa, meta_sid_idx);
+
+    QcomFastrpcRemoteBuf *rpra = (QcomFastrpcRemoteBuf *)page_va;
+    QcomFastrpcInvokeBuf *list = (QcomFastrpcInvokeBuf *)(rpra + nsc);
+    QcomFastrpcPhyPage   *pgs  = (QcomFastrpcPhyPage *)(list + nsc);
+
+    uint32_t idx = 0u;
+    if (in_cnt) {
+        list[idx].num   = 1u;
+        list[idx].pgidx = idx;
+        if (ext_in_iova) {
+            rpra[idx].pv   = ext_in_iova & 0xfffu;
+            rpra[idx].len  = in_len;
+            pgs[idx].addr  = ext_in_iova & ~0xfffull;
+            pgs[idx].size  = qcom_fastrpc_align_up((uint32_t)((ext_in_iova & 0xfffu) + in_len), QCOM_FASTRPC_PAGE_SIZE);
+        } else {
+            if (cur_off + in_len > QCOM_FASTRPC_PAGE_SIZE) return -1;
+            if (in_ptr) {
+                const uint8_t *src = (const uint8_t *)in_ptr;
+                for (uint32_t b = 0; b < in_len; ++b) page_va[cur_off + b] = src[b];
+            }
+            rpra[idx].pv  = cur_off;
+            rpra[idx].len = in_len;
+            pgs[idx].addr = meta_iova;
+            pgs[idx].size = QCOM_FASTRPC_PAGE_SIZE;
+            cur_off = qcom_fastrpc_align_up(cur_off + in_len, QCOM_FASTRPC_ALIGN);
+        }
+        ++idx;
+    }
+    if (out_cnt) {
+        list[idx].num   = 1u;
+        list[idx].pgidx = idx;
+        if (ext_out_iova) {
+            rpra[idx].pv   = ext_out_iova & 0xfffu;
+            rpra[idx].len  = out_len;
+            pgs[idx].addr  = ext_out_iova & ~0xfffull;
+            pgs[idx].size  = qcom_fastrpc_align_up((uint32_t)((ext_out_iova & 0xfffu) + out_len), QCOM_FASTRPC_PAGE_SIZE);
+            if (inline_out_off) *inline_out_off = 0u;
+        } else {
+            if (cur_off + out_len > QCOM_FASTRPC_PAGE_SIZE) return -1;
+            rpra[idx].pv  = cur_off;
+            rpra[idx].len = out_len;
+            pgs[idx].addr = meta_iova;
+            pgs[idx].size = QCOM_FASTRPC_PAGE_SIZE;
+            if (inline_out_off) *inline_out_off = cur_off;
+            cur_off = qcom_fastrpc_align_up(cur_off + out_len, QCOM_FASTRPC_ALIGN);
+        }
+        ++idx;
+    }
+
+    out_msg->client_id = client_id;
+    out_msg->tid       = client_id;
+    out_msg->ctx       = ((uint64_t)(seq ? seq : 1u) << 16) | (uint64_t)(pd & 0x3u);
+    out_msg->handle    = handle;
+    out_msg->sc        = QCOM_FASTRPC_SCALARS(mid, in_cnt, out_cnt);
+    out_msg->addr      = meta_iova;
     out_msg->size      = QCOM_FASTRPC_PAGE_SIZE;
     return 0;
 }

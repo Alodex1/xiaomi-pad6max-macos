@@ -73,6 +73,29 @@ class TestAdtPatcher(unittest.TestCase):
             self.assertEqual(defs["insecure_hpr"], struct.pack("<I", 1))
             self.assertEqual(defs["fp-identity-scrambler-version"], struct.pack("<I", 2))
 
+    def test_macos27_text_fixups_adt(self) -> None:
+        raw = self._sample_adt()
+        with tempfile.TemporaryDirectory() as td:
+            inp = Path(td) / "in.adt"
+            out = Path(td) / "out.adt"
+            inp.write_bytes(raw)
+            subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/patch_yudi_adt.py"),
+                    "--verify-roundtrip", "--no-camera-housing", "--macos27-text-fixups",
+                    str(inp), "-o", str(out),
+                ],
+                capture_output=True, text=True, check=True,
+            )
+            parsed = adt.parse_adt(out.read_bytes())
+            chosen = dict((k, v) for k, _, v in parsed.find("/chosen").properties)
+            entries = [x for x in chosen["text-fixups"].split(b"\x00") if x]
+            self.assertEqual(len(entries), 8)
+            joined = b"\n".join(entries).decode()
+            self.assertIn("appstoreagent,6d3388", joined)
+            self.assertIn("MenuBarAgent,cf9698", joined)
+            self.assertIn("MenuBarAgent,583d94", joined)
+
 
 class TestBootImageGuards(unittest.TestCase):
     def _run_packer(self, kernel_bytes: bytes, kernel_args: str) -> subprocess.CompletedProcess:
@@ -122,6 +145,8 @@ class TestYudiPatchModules(unittest.TestCase):
         from yudi_patches import apply_replacements
         from yudi_patches.adsp import ADSP_REPLS
         from yudi_patches.backlight import BL_REPLS
+        from yudi_patches.buttons import BTN_REPLS
+        from yudi_patches.camera import CAM_DARWIN_CPP_REPLS, CAM_HW_H_REPLS, CAM_VFE_C_REPLS
         from yudi_patches.cpufreq_thermal import CF_REPLS, TH_HREPLS, TH_REPLS
         from yudi_patches.keyboard import KBP_REPLS
         from yudi_patches.usb_dwc3 import DWC_REPLS
@@ -129,6 +154,10 @@ class TestYudiPatchModules(unittest.TestCase):
         for name, table in (
             ("keyboard", KBP_REPLS),
             ("backlight", BL_REPLS),
+            ("buttons", BTN_REPLS),
+            ("camera_hw_h", CAM_HW_H_REPLS),
+            ("camera_vfe_c", CAM_VFE_C_REPLS),
+            ("camera_darwin", CAM_DARWIN_CPP_REPLS),
             ("usb_dwc3", DWC_REPLS),
             ("cpufreq", CF_REPLS),
             ("thermal_h", TH_HREPLS),
@@ -155,7 +184,10 @@ class TestYudiPatchModules(unittest.TestCase):
         self.assertIsNotNone(m_dj)
         self.assertIsNotNone(m_vh)
         self.assertLess(len(m_dj.group(1)), 500)
-        self.assertLess(len(m_vh.group(1)), 250)
+        self.assertLess(len(m_vh.group(1)), 1020)
+        hvg_patch = (ROOT / "scripts/patch_unixnu_sm8475.py").read_text()
+        self.assertIn("static char vmm_hide[1024]", hvg_patch)
+        self.assertIn("patch_vmm_hide_1024_and_plus_space", hvg_patch)
         # 2. ath11k nw_sta.c must guard NULL link_info_changed/vif_cfg_changed AND clamp nw_wifi_bss_get IE copy
         ath = (ROOT / "scripts/build-yudi-ath11k.py").read_text()
         self.assertIn("yudi_link_info_changed", ath)

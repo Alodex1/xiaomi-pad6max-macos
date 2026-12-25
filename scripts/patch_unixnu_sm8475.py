@@ -409,6 +409,203 @@ def patch_apple_keystore_pr10(unixnu: Path) -> None:
     print(f"Patched {aks_dir} with AppleKeyStoreState PR #10 (keyclass 6..12 + sel 9/42)")
 
 
+def patch_vmm_hide_1024_and_plus_space(unixnu: Path) -> None:
+    """Enlarge vmm_hide buffer from 256 -> 1024 B and match '+' to ' ' for 'App Store'."""
+    pfile = (
+        unixnu
+        / "profiles"
+        / "os"
+        / "macos-27.3-26C5035r"
+        / "patches"
+        / "xnu-12377"
+        / "macos-vmm-present-proc-filter.patch"
+    )
+    old_p_h2 = (
+        "@@ -132,6 +134,31 @@ sysctl_get_bootsessionuuid(__unused struct sysctl_oid *oidp,\n"
+        " \treturn SYSCTL_OUT(req, &uuid, sizeof(uuid));\n"
+        " }\n"
+        " \n"
+        "+extern const char *proc_best_name(proc_t p);\n"
+        "+volatile uint32_t native_vmm_hide_hits = 0;\n"
+        "+\n"
+        "+static bool\n"
+        "+native_vmm_present_hidden_in_list(const char *list, const char *pname)\n"
+        "+{\n"
+        "+\tif (list == NULL || pname == NULL || pname[0] == '\\0' ||\n"
+        "+\t    list[0] == '\\0' || strcmp(list, \"0\") == 0 || strcmp(list, \"none\") == 0) {\n"
+        "+\t\treturn false;\n"
+        "+\t}\n"
+        "+\tsize_t plen = strlen(pname);\n"
+        "+\tfor (const char *item = list; *item != '\\0';) {\n"
+        "+\t\tconst char *comma = strchr(item, ',');\n"
+        "+\t\tsize_t len = comma != NULL ? (size_t)(comma - item) : strlen(item);\n"
+        "+\t\tif (len == plen && strncmp(item, pname, len) == 0) {\n"
+        "+\t\t\treturn true;\n"
+        "+\t\t}\n"
+    )
+    new_p_h2 = (
+        "@@ -132,6 +134,37 @@ sysctl_get_bootsessionuuid(__unused struct sysctl_oid *oidp,\n"
+        " \treturn SYSCTL_OUT(req, &uuid, sizeof(uuid));\n"
+        " }\n"
+        " \n"
+        "+extern const char *proc_best_name(proc_t p);\n"
+        "+volatile uint32_t native_vmm_hide_hits = 0;\n"
+        "+\n"
+        "+static bool\n"
+        "+native_vmm_present_hidden_in_list(const char *list, const char *pname)\n"
+        "+{\n"
+        "+\tif (list == NULL || pname == NULL || pname[0] == '\\0' ||\n"
+        "+\t    list[0] == '\\0' || strcmp(list, \"0\") == 0 || strcmp(list, \"none\") == 0) {\n"
+        "+\t\treturn false;\n"
+        "+\t}\n"
+        "+\tsize_t plen = strlen(pname);\n"
+        "+\tfor (const char *item = list; *item != '\\0';) {\n"
+        "+\t\tconst char *comma = strchr(item, ',');\n"
+        "+\t\tsize_t len = comma != NULL ? (size_t)(comma - item) : strlen(item);\n"
+        "+\t\tif (len == plen) {\n"
+        "+\t\t\tsize_t k = 0;\n"
+        "+\t\t\twhile (k < len && (item[k] == pname[k] || (item[k] == '+' && pname[k] == ' '))) {\n"
+        "+\t\t\t\tk++;\n"
+        "+\t\t\t}\n"
+        "+\t\t\tif (k == len) {\n"
+        "+\t\t\t\treturn true;\n"
+        "+\t\t\t}\n"
+        "+\t\t}\n"
+    )
+    old_p_h3 = (
+        "@@ -147,6 +174,38 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,\n"
+        " #endif\n"
+        " \n"
+        " \tvmm_present = !!vmm_present;\n"
+        "+\tif (vmm_present != 0 && req != NULL && req->p != NULL) {\n"
+        "+\t\tstatic char vmm_hide[256];\n"
+        "+\t\tstatic int vmm_hide_state; /* 0 unread, 1 reading, 2 absent, 3 present */\n"
+        "+\t\tint state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE);\n"
+        "+\t\tconst char *active_list = NULL;\n"
+        "+\t\tchar fallback[256];\n"
+        "+\t\tif (state < 2) {\n"
+        "+\t\t\tint expected = 0;\n"
+        "+\t\t\tif (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,\n"
+        "+\t\t\t    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {\n"
+        "+\t\t\t\tbool has_arg = PE_parse_boot_arg_str(\"vmm-hide\", vmm_hide, sizeof(vmm_hide));\n"
+        "+\t\t\t\tvmm_hide[sizeof(vmm_hide) - 1] = '\\0';\n"
+        "+\t\t\t\tstate = has_arg ? 3 : 2;\n"
+        "+\t\t\t\t__atomic_store_n(&vmm_hide_state, state, __ATOMIC_RELEASE);\n"
+        "+\t\t\t} else if (expected < 2) {\n"
+        "+\t\t\t\tif (PE_parse_boot_arg_str(\"vmm-hide\", fallback, sizeof(fallback))) {\n"
+        "+\t\t\t\t\tfallback[sizeof(fallback) - 1] = '\\0';\n"
+        "+\t\t\t\t\tactive_list = fallback;\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t} else {\n"
+        "+\t\t\t\tstate = expected;\n"
+        "+\t\t\t}\n"
+        "+\t\t}\n"
+    )
+    new_p_h3 = (
+        "@@ -147,6 +180,33 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,\n"
+        " #endif\n"
+        " \n"
+        " \tvmm_present = !!vmm_present;\n"
+        "+\tif (vmm_present != 0 && req != NULL && req->p != NULL) {\n"
+        "+\t\tstatic char vmm_hide[1024];\n"
+        "+\t\tstatic int vmm_hide_state; /* 0 unread, 1 reading, 2 absent, 3 present */\n"
+        "+\t\tint state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE);\n"
+        "+\t\tconst char *active_list = NULL;\n"
+        "+\t\tif (state < 2) {\n"
+        "+\t\t\tint expected = 0;\n"
+        "+\t\t\tif (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,\n"
+        "+\t\t\t    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {\n"
+        "+\t\t\t\tbool has_arg = PE_parse_boot_arg_str(\"vmm-hide\", vmm_hide, sizeof(vmm_hide));\n"
+        "+\t\t\t\tvmm_hide[sizeof(vmm_hide) - 1] = '\\0';\n"
+        "+\t\t\t\tstate = has_arg ? 3 : 2;\n"
+        "+\t\t\t\t__atomic_store_n(&vmm_hide_state, state, __ATOMIC_RELEASE);\n"
+        "+\t\t\t} else {\n"
+        "+\t\t\t\twhile ((state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE)) < 2) {\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t}\n"
+        "+\t\t}\n"
+    )
+    if pfile.is_file():
+        ptxt = pfile.read_text(encoding="utf-8")
+        if "vmm_hide[1024]" not in ptxt:
+            assert old_p_h2 in ptxt and old_p_h3 in ptxt, f"Unexpected format in {pfile}"
+            ptxt = ptxt.replace(old_p_h2, new_p_h2, 1).replace(old_p_h3, new_p_h3, 1)
+            pfile.write_text(ptxt, encoding="utf-8")
+            print(f"Patched {pfile} (vmm_hide[1024] + '+'->' ' matching)")
+
+    out_dir = unixnu / "out"
+    if out_dir.is_dir():
+        old_c1 = (
+            "\t\tif (len == plen && strncmp(item, pname, len) == 0) {\n"
+            "\t\t\treturn true;\n"
+            "\t\t}"
+        )
+        new_c1 = (
+            "\t\tif (len == plen) {\n"
+            "\t\t\tsize_t k = 0;\n"
+            "\t\t\twhile (k < len && (item[k] == pname[k] || (item[k] == '+' && pname[k] == ' '))) {\n"
+            "\t\t\t\tk++;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (k == len) {\n"
+            "\t\t\t\treturn true;\n"
+            "\t\t\t}\n"
+            "\t\t}"
+        )
+        old_c2 = (
+            "\t\tstatic char vmm_hide[256];\n"
+            "\t\tstatic int vmm_hide_state; /* 0 unread, 1 reading, 2 absent, 3 present */\n"
+            "\t\tint state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE);\n"
+            "\t\tconst char *active_list = NULL;\n"
+            "\t\tchar fallback[256];\n"
+            "\t\tif (state < 2) {\n"
+            "\t\t\tint expected = 0;\n"
+            "\t\t\tif (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,\n"
+            "\t\t\t    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {\n"
+            "\t\t\t\tbool has_arg = PE_parse_boot_arg_str(\"vmm-hide\", vmm_hide, sizeof(vmm_hide));\n"
+            "\t\t\t\tvmm_hide[sizeof(vmm_hide) - 1] = '\\0';\n"
+            "\t\t\t\tstate = has_arg ? 3 : 2;\n"
+            "\t\t\t\t__atomic_store_n(&vmm_hide_state, state, __ATOMIC_RELEASE);\n"
+            "\t\t\t} else if (expected < 2) {\n"
+            "\t\t\t\tif (PE_parse_boot_arg_str(\"vmm-hide\", fallback, sizeof(fallback))) {\n"
+            "\t\t\t\t\tfallback[sizeof(fallback) - 1] = '\\0';\n"
+            "\t\t\t\t\tactive_list = fallback;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tstate = expected;\n"
+            "\t\t\t}\n"
+            "\t\t}"
+        )
+        new_c2 = (
+            "\t\tstatic char vmm_hide[1024];\n"
+            "\t\tstatic int vmm_hide_state; /* 0 unread, 1 reading, 2 absent, 3 present */\n"
+            "\t\tint state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE);\n"
+            "\t\tconst char *active_list = NULL;\n"
+            "\t\tif (state < 2) {\n"
+            "\t\t\tint expected = 0;\n"
+            "\t\t\tif (__atomic_compare_exchange_n(&vmm_hide_state, &expected, 1, false,\n"
+            "\t\t\t    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {\n"
+            "\t\t\t\tbool has_arg = PE_parse_boot_arg_str(\"vmm-hide\", vmm_hide, sizeof(vmm_hide));\n"
+            "\t\t\t\tvmm_hide[sizeof(vmm_hide) - 1] = '\\0';\n"
+            "\t\t\t\tstate = has_arg ? 3 : 2;\n"
+            "\t\t\t\t__atomic_store_n(&vmm_hide_state, state, __ATOMIC_RELEASE);\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\twhile ((state = __atomic_load_n(&vmm_hide_state, __ATOMIC_ACQUIRE)) < 2) {\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t}"
+        )
+        for hvg_c in out_dir.rglob("bsd/kern/hvg_sysctl.c"):
+            ctxt = hvg_c.read_text(encoding="utf-8")
+            if "vmm_hide[1024]" in ctxt:
+                continue
+            if old_c1 in ctxt and old_c2 in ctxt:
+                hvg_c.write_text(
+                    ctxt.replace(old_c1, new_c1, 1).replace(old_c2, new_c2, 1),
+                    encoding="utf-8",
+                )
+                print(f"Patched cached {hvg_c} (vmm_hide[1024] + '+'->' ' matching)")
+
+
 def patch_launchd_removable_view(unixnu: Path) -> None:
     """Idempotently patch cached bsd/vfs/vfs_syscalls.c for incremental builds (UniXNU-sheng#296)."""
     out_dir = unixnu / "out"
@@ -461,12 +658,14 @@ def main() -> int:
         patch_profile_toml(unixnu)
         patch_outside_window_cache_sync(unixnu)
         patch_apple_keystore_pr10(unixnu)
+        patch_vmm_hide_1024_and_plus_space(unixnu)
     if args.mode in ("post-fetch", "all"):
         patch_native_ufs_and_smmu(unixnu)
         patch_adreno_and_gmu(unixnu)
         patch_bootstrap_and_sectalign(unixnu)
         patch_outside_window_cache_sync(unixnu)
         patch_apple_keystore_pr10(unixnu)
+        patch_vmm_hide_1024_and_plus_space(unixnu)
         patch_launchd_removable_view(unixnu)
         patch_prepare_xnu_source_mirrors(unixnu)
     print(f"SM8475 UniXNU patches ({args.mode}) complete.")

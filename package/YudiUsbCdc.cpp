@@ -93,6 +93,18 @@ int yudi_wifi_launch(unsigned) __attribute__((weak_import));
 int yudi_wifi_status_text(char *, size_t) __attribute__((weak_import));
 extern volatile int32_t native_battery_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_battery_raw[10] __attribute__((weak_import));
+extern volatile int32_t native_cdsp_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_cdsp_frpc[8] __attribute__((weak_import));
+extern char native_cdsp_text[128] __attribute__((weak_import));
+int yudi_cdsp_launch(void) __attribute__((weak_import));
+int yudi_cdsp_ping(uint32_t *, uint32_t *, int32_t *) __attribute__((weak_import));
+extern volatile int32_t native_camera_stats[16] __attribute__((weak_import));
+int qcom_camera_probe(void) __attribute__((weak_import));
+int qcom_camera_start(uint32_t) __attribute__((weak_import));
+void qcom_camera_stop(uint32_t) __attribute__((weak_import));
+void qcom_camera_idle(void) __attribute__((weak_import));
+void sheng_uvc_start(void) __attribute__((weak_import));
+size_t sheng_uvc_report(char *, size_t) __attribute__((weak_import));
 extern volatile int32_t native_charger_stats[16] __attribute__((weak_import));
 extern volatile int32_t sheng_sleep_stats[8] __attribute__((weak_import));
 extern volatile uint64_t native_bluetooth_stats[32] __attribute__((weak_import));
@@ -633,7 +645,7 @@ static int parseIntList(const char *s, int32_t *out, int maxN) {
 static void handleConsoleCmd(const char *cmd) {
     char buf[512];
     if (!strcmp(cmd, "help")) {
-        conPrint("commands: help | stats | clocks | touch | touch cal <rot> <sx> <sy> <ox> <oy> | touch span <sx> <sy> | touch reset | kbd | dpu | backlight [kick|<0..2047>] | adsp | batt | dmesg | reboot fastboot | reboot fastboot now\r\n");
+        conPrint("commands: help | stats | clocks | touch | touch cal <rot> <sx> <sy> <ox> <oy> | touch span <sx> <sy> | touch reset | kbd | dpu | panel | backlight [kick|<0..2047>] | adsp | cdsp [check|start|ping] | cam [probe|start|stop] | batt | dmesg | reboot fastboot | reboot fastboot now\r\n");
     } else if (!strcmp(cmd, "stats")) {
         const uint32_t gfsr = gSmmu.va ? gSmmu.r(0x48u) : 0u;
         const uint32_t cbfsr = gSmmu.va ? gSmmu.r((gSmmuPages + gSmmuBank) * 4096u + 0x58u) : 0u;
@@ -898,6 +910,109 @@ static void handleConsoleCmd(const char *cmd) {
             conPrint(buf);
         } else {
             conPrint("usage: adsp phase <1..14>\r\n");
+        }
+    } else if (!strcmp(cmd, "cdsp")) {
+        if (&native_cdsp_stats && &native_cdsp_frpc) {
+            snprintf(buf, sizeof(buf),
+                     "cdsp st=%d err=%d db=%d slv=0x%x fw=%dKB rdy=%dms gl=(%d/%d) cb=(%d/%d) rpc=%d us=%d ten=%d pg=%d hdl=0x%x svc=%d\r\n"
+                     "frpc st=%d rv=%d flis=%d vfs=(%d/%d/%d) tx=%d rx=%d txt=%s\r\n",
+                     native_cdsp_stats[0], native_cdsp_stats[1], native_cdsp_stats[2],
+                     (unsigned)native_cdsp_stats[3], native_cdsp_stats[4], native_cdsp_stats[5],
+                     native_cdsp_stats[6], native_cdsp_stats[7], native_cdsp_stats[8],
+                     native_cdsp_stats[9], native_cdsp_stats[10], native_cdsp_stats[11],
+                     native_cdsp_stats[12], native_cdsp_stats[13], (unsigned)native_cdsp_stats[14],
+                     native_cdsp_stats[15],
+                     native_cdsp_frpc[0], native_cdsp_frpc[1], native_cdsp_frpc[2],
+                     native_cdsp_frpc[3], native_cdsp_frpc[4], native_cdsp_frpc[5],
+                     native_cdsp_frpc[6], native_cdsp_frpc[7],
+                     &native_cdsp_text ? native_cdsp_text : "");
+            conPrint(buf);
+        } else {
+            conPrint("cdsp: unavailable\r\n");
+        }
+    } else if (!strcmp(cmd, "cdsp check")) {
+        if (yudi_modem_probe) {
+            static char mbuf[512];
+            mbuf[0] = 0;
+            const int rc = yudi_modem_probe(mbuf, sizeof(mbuf));
+            snprintf(buf, sizeof(buf), "cdsp_check rc=%d ", rc);
+            conPrint(buf);
+            conPrint(mbuf);
+            conPrint("\r\n");
+        } else {
+            conPrint("cdsp check: unavailable\r\n");
+        }
+    } else if (!strcmp(cmd, "cdsp start")) {
+        if (yudi_cdsp_launch) {
+            const int rc = yudi_cdsp_launch();
+            snprintf(buf, sizeof(buf), "cdsp_start rc=%d st=%d\r\n",
+                     rc, &native_cdsp_stats ? native_cdsp_stats[0] : -99);
+            conPrint(buf);
+        } else {
+            conPrint("cdsp start: unavailable\r\n");
+        }
+    } else if (!strcmp(cmd, "cdsp ping")) {
+        if (yudi_cdsp_ping) {
+            uint32_t us = 0, hdl = 0;
+            int32_t rv = 0;
+            const int rc = yudi_cdsp_ping(&us, &hdl, &rv);
+            snprintf(buf, sizeof(buf), "cdsp_ping rc=%d us=%u handle=0x%x rv=%d\r\n",
+                     rc, us, hdl, rv);
+            conPrint(buf);
+        } else {
+            conPrint("cdsp ping: unavailable\r\n");
+        }
+    } else if (!strcmp(cmd, "cam")) {
+        if (&native_camera_stats) {
+            snprintf(buf, sizeof(buf),
+                     "cam st=%d rpmh=0x%x front=%d(id=0x%x err=0x%x fr=%d isr=%d) "
+                     "rear=%d(id=0x%x err=0x%x fr=%d isr=%d) depth=%d(id=0x%x) smmu=%d cci0=0x%x\r\n",
+                     native_camera_stats[0], (unsigned)native_camera_stats[1],
+                     native_camera_stats[5], (unsigned)native_camera_stats[6], (unsigned)native_camera_stats[7],
+                     native_camera_stats[11], native_camera_stats[13],
+                     native_camera_stats[2], (unsigned)native_camera_stats[3], (unsigned)native_camera_stats[4],
+                     native_camera_stats[10], native_camera_stats[12],
+                     native_camera_stats[8], (unsigned)native_camera_stats[9],
+                     native_camera_stats[14], (unsigned)native_camera_stats[15]);
+            conPrint(buf);
+        } else {
+            conPrint("cam: unavailable\r\n");
+        }
+        if (sheng_uvc_report) {
+            char ubuf[320] = {};
+            (void)sheng_uvc_report(ubuf, sizeof(ubuf));
+            conPrint(ubuf);
+        }
+    } else if (!strcmp(cmd, "cam probe")) {
+        if (qcom_camera_probe) {
+            const int rc = qcom_camera_probe();
+            if (rc == 0 && sheng_uvc_start) sheng_uvc_start();
+            snprintf(buf, sizeof(buf), "cam_probe rc=%d st=%d\r\n",
+                     rc, &native_camera_stats ? native_camera_stats[0] : -99);
+            conPrint(buf);
+        } else {
+            conPrint("cam probe: unavailable\r\n");
+        }
+    } else if (!strcmp(cmd, "cam start") || !strncmp(cmd, "cam start ", 10)) {
+        int32_t idx = 1;
+        if (!strncmp(cmd, "cam start ", 10)) (void)parseIntList(cmd + 10, &idx, 1);
+        if (qcom_camera_start && (idx == 0 || idx == 1)) {
+            const int rc = qcom_camera_start(static_cast<uint32_t>(idx));
+            snprintf(buf, sizeof(buf), "cam_start(%d) rc=%d\r\n", idx, rc);
+            conPrint(buf);
+        } else {
+            conPrint("usage: cam start [0|1]\r\n");
+        }
+    } else if (!strcmp(cmd, "cam stop") || !strncmp(cmd, "cam stop ", 9)) {
+        int32_t idx = 1;
+        if (!strncmp(cmd, "cam stop ", 9)) (void)parseIntList(cmd + 9, &idx, 1);
+        if (qcom_camera_stop && (idx == 0 || idx == 1)) {
+            qcom_camera_stop(static_cast<uint32_t>(idx));
+            if (qcom_camera_idle) qcom_camera_idle();
+            snprintf(buf, sizeof(buf), "cam_stop(%d) ok\r\n", idx);
+            conPrint(buf);
+        } else {
+            conPrint("usage: cam stop [0|1]\r\n");
         }
     } else if (!strcmp(cmd, "modem check")) {
         if (yudi_modem_probe) {

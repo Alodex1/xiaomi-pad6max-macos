@@ -291,8 +291,21 @@ void native_aks_opened(void) {
 #endif
     aks_publish();
 }
+// Live macOS screen-lock state exported to ButtonProbe.cpp:
+// Starts 1 (loginwindow Lock/Login UI on cold boot), clears to 0 on aks_unlock_bag/device (sel 4/9/31),
+// and sets back to 1 on aks_lock_device (sel 8/32) so pressing Power while awake AT the Lock Screen
+// immediately puts the display to sleep!
+volatile uint32_t yudi_aks_screen_locked = 1u;
+
 void native_aks_call(uint32_t selector, int32_t result) {
     __atomic_add_fetch(&native_aks_calls, 1u, __ATOMIC_RELAXED);
+    if (result == 0) {
+        if (selector == 8u || selector == 32u) {
+            __atomic_store_n(&yudi_aks_screen_locked, 1u, __ATOMIC_RELEASE);
+        } else if (selector == 9u || selector == 4u || selector == 31u) {
+            __atomic_store_n(&yudi_aks_screen_locked, 0u, __ATOMIC_RELEASE);
+        }
+    }
     uint32_t count = 0;
     if (selector < SHENG_AKS_DIAG_SELECTORS) {
         count = __atomic_add_fetch(&native_aks_sel_count[selector], 1u, __ATOMIC_RELAXED);
