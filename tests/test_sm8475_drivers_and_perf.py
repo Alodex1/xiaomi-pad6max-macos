@@ -344,12 +344,14 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         self.assertIn("wr32(dsi, kDsiDmaOffset, static_cast<uint32_t>(kCmdDmaPhys));", esd_src)
         self.assertIn("dst32[i] = src32[i];", esd_src)
         self.assertIn("alignas(16) uint8_t tmp[520];", esd_src)
-        # Must send DSC PPS (0x0a) BEFORE 0x11 Sleep Out & 0x29 Display On
+        # Must send DSC PPS (0x0a) BEFORE 0x11 Sleep Out AND re-latch AFTER 0x29 Display On (exact DisplayDxe 0x12518->0x1253c)
         pps_pos = esd_src.index("sendDsiBroadcastCmd(0x0au, kYudiM80DscPps")
-        sleep_out_pos = esd_src.index("sendDsiBroadcastCmd(0x05u, sleepOut, 1u)")
-        disp_on_pos = esd_src.index("sendDsiBroadcastCmd(0x05u, dispOn, 1u)")
+        sleep_out_pos = esd_src.index("sendDsiBroadcastCmd(0x39u, sleepOut, 1u)")
+        disp_on_pos = esd_src.index("sendDsiBroadcastCmd(0x39u, dispOn, 1u)")
+        pps_post_pos = esd_src.rindex("sendDsiBroadcastCmd(0x0au, kYudiM80DscPps")
         self.assertLess(pps_pos, sleep_out_pos)
         self.assertLess(sleep_out_pos, disp_on_pos)
+        self.assertGreater(pps_post_pos, disp_on_pos)
         # Silent NT36532 PWM_OUT=0 blackout watchdog must self-calibrate pwmArmed, respect sleep + retry cap,
         # and stay gated behind panel-esd>=2 so panel-esd=1 never false-triggers web-browsing black flashes.
         self.assertIn("yudi_backlight_pwm_read(&pa, &pb, &ca, &cb)", esd_src)
@@ -366,15 +368,32 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
             #include <assert.h>
             #include <stdint.h>
             #include "YudiDsiPacket.h"
+            #include "YudiPanelM80Init.h"
             #include "YudiPanelM80Pps.h"
             int main(void) {
                 uint8_t buf[520];
                 uint8_t s1[1] = {0x11};
                 size_t l1 = yudi_dsi_encode_cmd_dma(buf, sizeof(buf), 0x05, s1, 1);
                 assert(l1 == 4 && buf[0] == 0x11 && buf[2] == 0x05 && buf[3] == 0x80);
+                size_t l39 = yudi_dsi_encode_cmd_dma(buf, sizeof(buf), 0x39, s1, 1);
+                assert(l39 == 8 && buf[0] == 1 && buf[1] == 0 && buf[2] == 0x39 && buf[3] == 0xc0 && buf[4] == 0x11);
                 size_t lp = yudi_dsi_encode_cmd_dma(buf, sizeof(buf), 0x0a, kYudiM80DscPps, sizeof(kYudiM80DscPps));
                 assert(lp == 132 && (lp & 3u) == 0u && buf[0] == 128 && buf[1] == 0 && buf[2] == 0x0a && buf[3] == 0xc0);
                 assert(buf[4] == kYudiM80DscPps[0] && buf[131] == kYudiM80DscPps[127]);
+                /* Per-cascade-chip pic_width = 1440 (0x05a0), first_line_bpg_offset = 13 */
+                assert(kYudiM80DscPps[8] == 0x05u && kYudiM80DscPps[9] == 0xa0u && kYudiM80DscPps[27] == 0x0du);
+                /* Exact 116-command (1050-byte) factory M80 42_02_0a table with 0xd1=0x28 PWM on */
+                assert(sizeof(kYudiM80OnCmds) == 1050u);
+                size_t off = 0, cnt = 0, saw_pwm28 = 0;
+                while (off + 7u <= sizeof(kYudiM80OnCmds)) {
+                    assert(kYudiM80OnCmds[off] == 0x39u);
+                    size_t dlen = ((size_t)kYudiM80OnCmds[off + 5u] << 8) | kYudiM80OnCmds[off + 6u];
+                    assert(dlen >= 1u && off + 7u + dlen <= sizeof(kYudiM80OnCmds));
+                    if (dlen == 2u && kYudiM80OnCmds[off + 7u] == 0xd1u && kYudiM80OnCmds[off + 8u] == 0x28u) saw_pwm28 = 1;
+                    off += 7u + dlen;
+                    cnt++;
+                }
+                assert(off == sizeof(kYudiM80OnCmds) && cnt == 116u && saw_pwm28 == 1u);
                 return 0;
             }
             ''',

@@ -94,7 +94,7 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 #if XNU_TARGET_OS_OSX
     " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,AppleIDSettings,appleaccountd,accountsd,cloudd,SystemSettings"
     " gpu-owned-coherent=1 gpu-bundle-system=1 disable-watchdogd=1 offline-legacy-cpu-present=1 offline-key-events=1 gop-timed-present=1 adsp=2 battery=1 audio=5 audio-smmu=1"
-    " gpu-dcvs-span=1 gpu-dcvs-min=3 gpu-dcvs-active-min=7 gpu-dcvs-display-top=1 gpu-dcvs-boost-ms=1500 cpufreq-min=1400 cpufreq-d1-lmh-cap=0 cpufreq-frame-pct=80 cpufreq-boost-ms=1500"
+    " gpu-dcvs-span=1 gpu-dcvs-min=3 gpu-dcvs-active-min=6 gpu-dcvs-display-top=0 gpu-dcvs-boost-ms=1500 cpufreq-min=1400 cpufreq-d1-lmh-cap=0 cpufreq-frame-pct=80 cpufreq-boost-ms=1500"
 #endif
     ;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -134,6 +134,7 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.SoftwareUpdateNotificationManager,com.apple.icloud.searchpartyuseragent,"
  "com.apple.geod,com.apple.geodMachServiceBridge,com.apple.geoanalyticsd,"
  "com.apple.CoreLocationAgent,com.apple.knowledge-agent,com.apple.knowledgeconstructiond,"
+ "com.apple.spotlightknowledged.updater,com.apple.spotlightknowledged.importer,"
  "com.apple.analyticsagent,com.apple.inputanalyticsd,"
  "com.apple.AMPLibraryAgent,com.apple.newsd,com.apple.peopled,com.apple.studentd,"
  "com.apple.triald,com.apple.routined,com.apple.tipsd,"
@@ -149,8 +150,7 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
 // on upgrade (macOS 27.3 Apps.app Launchpad, Biome/CascadeSets app donation, & Accessibility Virtual Keyboard).
 static const char macos_enabled_agents[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.corespotlightd,com.apple.campo,com.apple.CampoRemoteService,"
- "com.apple.BiomeAgent,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,"
- "com.apple.spotlightknowledged.importer,com.apple.hybridsearchd,"
+ "com.apple.BiomeAgent,com.apple.spotlightknowledged,com.apple.hybridsearchd,"
  "com.apple.AssistiveControl,com.apple.AccessibilityUIServer,"
  "com.apple.accessibility.AXVisualSupportAgent,com.apple.AccessibilityVisualsAgent,"
  "com.apple.accessibility.axassetsd";

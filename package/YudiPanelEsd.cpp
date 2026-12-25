@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Xiaomi Pad 6 Max 14 (yudi / m80) Dual-DSI Panel ESD Monitor & Auto-Recovery.
 // Monitors TLMM GPIO 20 (mi,esd-err-irq-gpio) and GPIO 116 (mi,esd-err-irq-gpio-second).
-// When the NT36532 dual-DSI video-mode DDIC latches ESD_ERR HIGH (causing a black screen
-// while backlight & WindowServer remain alive), pauses DSI0/DSI1 video engines, pulses
-// panel reset (GPIO 0), broadcasts the 113-command m80 LP init sequence via DSI CMD-DMA,
-// resumes video mode, and kicks KTZ8866 backlight.
+// When the CSOT NT36532E dual-cascade video-mode DDIC latches ESD_ERR HIGH, pauses DPU INTF_1/2
+// and DSI0/DSI1 video engines, pulses panel reset (GPIO 0), transmits the factory 116-command
+// M80 42_02_0a 0x39 init sequence + per-chip 1440x1800 DSC PPS (0x0a) sequentially to DSI0 & DSI1
+// (matching stock DisplayDxe.efi 0x1250c..0x12544), resumes video mode, kicks KTZ8866, and reloads touch FW.
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -31,6 +31,8 @@ namespace {
 
 constexpr uint64_t kTlmmPhys     = 0x0f100000ULL;
 constexpr size_t   kTlmmSize     = 0x00100000u;
+constexpr uint64_t kMdpPhys      = 0x0ae01000ULL;
+constexpr size_t   kMdpSize      = 0x100u;
 constexpr uint64_t kDsi0Phys     = 0x0ae94000ULL;
 constexpr uint64_t kDsi1Phys     = 0x0ae96000ULL;
 constexpr size_t   kDsiSize      = 0x400u;
@@ -58,7 +60,9 @@ constexpr uint32_t kDsiTrigDma   = 0x0090u; // dsi.xml 0x08c + 4
 constexpr uint32_t kDsiIntCtrl   = 0x0110u; // dsi.xml 0x10c + 4
 constexpr uint32_t kDsiReset     = 0x0118u; // dsi.xml 0x114 + 4
 constexpr uint32_t kDsiClkCtrl   = 0x011cu; // dsi.xml 0x118 + 4
-constexpr uint32_t kDsiLaneCtrl  = 0x00b0u; // dsi.xml 0x0ac + 4
+constexpr uint32_t kDsiLaneCtrl  = 0x00acu; // dsi.xml 0x0a8 + 4 (DSI_LANE_CTRL; 0x00b0 is LANE_SWAP_CTRL)
+constexpr uint32_t kMdpIntrStat  = 0x0014u; // MDP_INTR_STATUS
+constexpr uint32_t kMdpIntrClr   = 0x0018u; // MDP_INTR_CLEAR
 constexpr uint32_t kIntfStatus   = 0x026cu; // INTF_STATUS bit 0 = TIMING_ENGINE_ACTIVE
 constexpr uint32_t kClkDmaOn     = 0x033fu; // AHBS+AHBM+PCLK+MAIN+BYTE+ESC + FORCE_ON_DYN_AHBM/BYTE
 
@@ -95,6 +99,7 @@ struct MmioWin {
 
 struct PanelEsdState {
     MmioWin tlmm;
+    MmioWin mdp;
     MmioWin dsi0;
     MmioWin dsi1;
     MmioWin intf1;
@@ -143,6 +148,41 @@ bool waitDsiIdle(volatile uint32_t *dsi, uint32_t mask, unsigned loops) {
     return false;
 }
 
+bool sendDsiOne(volatile uint32_t *dsi, size_t pktLen) {
+    if (!dsi) return false;
+    const uint32_t savedClk = rd32(dsi, kDsiClkCtrl);
+    wr32(dsi, kDsiClkCtrl, savedClk | kClkDmaOn);
+    const uint32_t savedTrig = rd32(dsi, kDsiTrigCtrl);
+    wr32(dsi, kDsiTrigCtrl, (savedTrig & ~0xfu) | 0x4u);
+    const uint32_t savedDma = rd32(dsi, kDsiDmaCtrl);
+    wr32(dsi, kDsiDmaCtrl, (savedDma & ~kDmaBroadcast) | kDmaLowPower | kDmaEmbedded);
+    const uint32_t ic = rd32(dsi, kDsiIntCtrl);
+    wr32(dsi, kDsiIntCtrl, (ic & ~kIntDmaMask) | kIntDmaDone);
+    IODelay(5);
+
+    // Reserved splash FB tail kCmdDmaPhys (0xb93c5000, 1:1 mapped in MDSS SMMU, never allocated by XNU).
+    wr32(dsi, kDsiDmaOffset, static_cast<uint32_t>(kCmdDmaPhys));
+    wr32(dsi, kDsiDmaLen, static_cast<uint32_t>(pktLen));
+    wr32(dsi, kDsiTrigDma, 1u);
+
+    bool done = false;
+    for (unsigned poll = 0; poll < 2000u; ++poll) {
+        if ((rd32(dsi, kDsiIntCtrl) & kIntDmaDone) != 0u &&
+            (rd32(dsi, kDsiStatus) & kStatusDmaBsy) == 0u) {
+            wr32(dsi, kDsiIntCtrl, (rd32(dsi, kDsiIntCtrl) & ~kIntDmaMask) | kIntDmaDone);
+            done = true;
+            break;
+        }
+        if (poll < 60u) IODelay(20);
+        else IOSleep(1);
+    }
+
+    wr32(dsi, kDsiDmaCtrl, savedDma);
+    wr32(dsi, kDsiTrigCtrl, savedTrig);
+    wr32(dsi, kDsiClkCtrl, savedClk);
+    return done;
+}
+
 bool sendDsiBroadcastCmd(uint8_t dtype, const uint8_t *payload, size_t dlen) {
     // Encode into aligned normal RAM first, then write 32-bit aligned words into Device-nGnRnE
     // kIOMapInhibitCache DMA memory (ARM64 memcpy unaligned STP traps with alignment fault!).
@@ -157,56 +197,9 @@ bool sendDsiBroadcastCmd(uint8_t dtype, const uint8_t *payload, size_t dlen) {
     }
     __asm__ volatile("dsb sy" ::: "memory");
 
-    // Dual-DSI simultaneous LP CMD-DMA transfer (matches ShengDisplayStandby.cpp sendDualDsiPacket &
-    // Linux msm_dsi_manager_cmd_xfer_trigger): prepare both links, commit slave (DSI1) first then
-    // master (DSI0) immediately so the dual-link NT36532E DDIC receives both links in lockstep.
-    volatile uint32_t *dsis[2] = {gPanel.dsi0.va, gPanel.dsi1.va};
-    uint32_t savedClk[2] = {}, savedTrig[2] = {}, savedDma[2] = {};
-    for (unsigned i = 0; i < 2; ++i) {
-        volatile uint32_t *dsi = dsis[i];
-        savedClk[i] = rd32(dsi, kDsiClkCtrl);
-        wr32(dsi, kDsiClkCtrl, savedClk[i] | kClkDmaOn);
-        savedTrig[i] = rd32(dsi, kDsiTrigCtrl);
-        wr32(dsi, kDsiTrigCtrl, (savedTrig[i] & ~0xfu) | 0x4u);
-        savedDma[i] = rd32(dsi, kDsiDmaCtrl);
-        wr32(dsi, kDsiDmaCtrl, (savedDma[i] & ~kDmaBroadcast) | kDmaLowPower | kDmaEmbedded);
-        const uint32_t ic = rd32(dsi, kDsiIntCtrl);
-        wr32(dsi, kDsiIntCtrl, (ic & ~kIntDmaMask) | kIntDmaDone);
-    }
-    IODelay(10);
-
-    // ALWAYS use reserved splash FB tail kCmdDmaPhys (0xb93c5000, 1:1 mapped in MDSS SMMU,
-    // never allocated by XNU) — commit slave (DSI1) first, then master (DSI0).
-    for (int i = 1; i >= 0; --i) {
-        volatile uint32_t *dsi = dsis[i];
-        wr32(dsi, kDsiDmaOffset, static_cast<uint32_t>(kCmdDmaPhys));
-        wr32(dsi, kDsiDmaLen, static_cast<uint32_t>(pktLen));
-        wr32(dsi, kDsiTrigDma, 1u);
-    }
-
-    bool done[2] = {false, false};
-    for (unsigned poll = 0; poll < 2000u && !(done[0] && done[1]); ++poll) {
-        for (unsigned i = 0; i < 2; ++i) {
-            if (done[i]) continue;
-            volatile uint32_t *dsi = dsis[i];
-            if ((rd32(dsi, kDsiIntCtrl) & kIntDmaDone) != 0u &&
-                (rd32(dsi, kDsiStatus) & kStatusDmaBsy) == 0u) {
-                wr32(dsi, kDsiIntCtrl, (rd32(dsi, kDsiIntCtrl) & ~kIntDmaMask) | kIntDmaDone);
-                done[i] = true;
-            }
-        }
-        if (done[0] && done[1]) break;
-        if (poll < 40u) IODelay(50);
-        else IOSleep(1);
-    }
-
-    for (unsigned i = 0; i < 2; ++i) {
-        volatile uint32_t *dsi = dsis[i];
-        wr32(dsi, kDsiDmaCtrl, savedDma[i]);
-        wr32(dsi, kDsiTrigCtrl, savedTrig[i]);
-        wr32(dsi, kDsiClkCtrl, savedClk[i]);
-    }
-    return done[0] && done[1];
+    // Sequential DSI0 -> DSI1 LP CMD-DMA commit (matches stock DisplayDxe.efi 0x12880..0x128b0
+    // for yudi's dual-cascade independent NT36532E chips and eliminates dual-DMA buffer contention).
+    return sendDsiOne(gPanel.dsi0.va, pktLen) && sendDsiOne(gPanel.dsi1.va, pktLen);
 }
 
 // Linux drivers/gpu/drm/msm/dsi/dsi_host.c + upstream ShengDisplayStandby.cpp:
@@ -315,14 +308,14 @@ int doRecover() {
     dsiEnterCmdMode(gPanel.dsi0.va, 0u);
     dsiEnterCmdMode(gPanel.dsi1.va, 1u);
 
-    // 2. Novatek NT36532E reset pulse sequence on GPIO 0 (matches Linux nt36532e_reset / ShengPanelPower.h):
-    //    LOW 10ms -> HIGH 3ms -> LOW 4ms -> HIGH 16ms
-    gpioOut(kPinReset, false); IOSleep(10);
+    // 2. CSOT M80 42_02_0a NT36532E reset pulse sequence on GPIO 0
+    //    (matches stock DisplayDxe XML <PanelResetSequence> & yudi-dtbo.dts <1 3>, <0 4>, <1 16>):
     gpioOut(kPinReset, true);  IOSleep(3);
-    gpioOut(kPinReset, false); IOSleep(4);
-    gpioOut(kPinReset, true);  IOSleep(16);
+    gpioOut(kPinReset, false); IOSleep(5);
+    gpioOut(kPinReset, true);  IOSleep(20);
 
-    // 3a. Broadcast m80 pre-sleep-out setup commands (stop before 0x11 Sleep Out & 0x29 Display On)
+    // 3a. Transmit exact factory M80 42_02_0a pre-sleep-out <DSIInitSequence> commands using table's 0x39 dtype
+    //     (includes 0xd1=0x28 PWM enable and 0xff=0x25/0x0f=0x20; ZERO Tianma 0x90/0x91/0x92/0x9d vendor overrides!).
     size_t off = 0;
     int rc = 0;
     while (off + 7u <= sizeof(kYudiM80OnCmds)) {
@@ -331,13 +324,11 @@ int doRecover() {
         const size_t dlen = (static_cast<size_t>(kYudiM80OnCmds[off + 5u]) << 8) | kYudiM80OnCmds[off + 6u];
         if (off + 7u + dlen > sizeof(kYudiM80OnCmds)) { rc = -3; break; }
         const uint8_t cmd0 = dlen ? kYudiM80OnCmds[off + 7u] : 0u;
-        // Skip trailing 0x11/0x29 in table; program NT36532E DSC decoder & PPS BEFORE Sleep Out & Display On
         if (dlen == 1u && (cmd0 == 0x11u || cmd0 == 0x29u)) {
             off += 7u + dlen;
             continue;
         }
-        const uint8_t sendType = (dlen == 1u) ? 0x05u : ((dlen == 2u) ? 0x15u : dtype);
-        if (!sendDsiBroadcastCmd(sendType, &kYudiM80OnCmds[off + 7u], dlen)) {
+        if (!sendDsiBroadcastCmd(dtype, &kYudiM80OnCmds[off + 7u], dlen)) {
             rc = -4;
             break;
         }
@@ -345,38 +336,29 @@ int doRecover() {
         off += 7u + dlen;
     }
 
-    // 3b. Program Novatek NT36532E page-0x10 DSC decoder registers (0x90=0x03, 0x91 16B RC, 0x92 2B final_offset),
-    //     then 128-byte VESA DSC 1.1 PPS (0x0a, pic_width=2880), then post-PPS latch (0x9d=0x01, 0xb2=0x91, 0xb3=0x40).
-    //     Without 0x90/0x91/0x92/0x9d, GPIO 0 hardware reset leaves NT36532E's DSC decoder disabled and pixels solid black!
-    if (rc == 0) {
-        if (!sendDsiBroadcastCmd(0x15u, kYudiNt36532DscEn, sizeof(kYudiNt36532DscEn)) ||
-            !sendDsiBroadcastCmd(0x39u, kYudiNt36532DscReg91, sizeof(kYudiNt36532DscReg91)) ||
-            !sendDsiBroadcastCmd(0x39u, kYudiNt36532DscReg92, sizeof(kYudiNt36532DscReg92))) {
-            rc = -8;
-        }
-    }
+    // 3b. Pre-latch 128-byte VESA DSC 1.1 PPS (0x0a, per-cascade-chip pic_width = 1440 = 0x05a0,
+    //     first_line_bpg_offset = 13), send 0x39 {0x11} Sleep Out (120ms) -> 0x39 {0x29} Display On (20ms),
+    //     and re-latch 0x0a PPS once NT36532E TCON SRAM is awake (exact DisplayDxe.efi 0x12518..0x12544 order!).
     if (rc == 0 && !sendDsiBroadcastCmd(0x0au, kYudiM80DscPps, sizeof(kYudiM80DscPps))) {
         rc = -5;
     }
     if (rc == 0) {
-        if (!sendDsiBroadcastCmd(0x15u, kYudiNt36532DscPost, sizeof(kYudiNt36532DscPost)) ||
-            !sendDsiBroadcastCmd(0x15u, kYudiNt36532FpsB2, sizeof(kYudiNt36532FpsB2)) ||
-            !sendDsiBroadcastCmd(0x15u, kYudiNt36532FpsB3, sizeof(kYudiNt36532FpsB3))) {
-            rc = -9;
-        }
-    }
-
-    // 3c. Send MIPI DCS 0x11 (EXIT_SLEEP_MODE, 120ms) -> 0x29 (SET_DISPLAY_ON, 20ms) as proper DCS short writes
-    // (KTZ8866 BL_CFG1 0x02:52 clears PWM_ENABLE=0 in hardware so CABC cannot black out LEDs).
-    if (rc == 0) {
         const uint8_t sleepOut[1] = {0x11u};
         const uint8_t dispOn[1] = {0x29u};
-        if (!sendDsiBroadcastCmd(0x05u, sleepOut, 1u)) {
+        if (!sendDsiBroadcastCmd(0x39u, sleepOut, 1u)) {
             rc = -6;
         } else {
             IOSleep(120);
-            if (!sendDsiBroadcastCmd(0x05u, dispOn, 1u)) rc = -7;
-            else IOSleep(20);
+            if (!sendDsiBroadcastCmd(0x39u, dispOn, 1u)) {
+                rc = -7;
+            } else {
+                IOSleep(20);
+                if (!sendDsiBroadcastCmd(0x0au, kYudiM80DscPps, sizeof(kYudiM80DscPps))) {
+                    rc = -5;
+                } else {
+                    IOSleep(10);
+                }
+            }
         }
     }
 
@@ -389,6 +371,11 @@ int doRecover() {
         const uint32_t s2 = gPanel.intf2.va ? rd32(gPanel.intf2.va, kIntfStatus) : 1u;
         if ((s1 & 1u) && (s2 & 1u)) break;
         IOSleep(1);
+    }
+    // Clear transient MDP underrun sticky bits generated while INTF_1/2 were paused/restarting
+    if (gPanel.mdp.va) {
+        const uint32_t st = rd32(gPanel.mdp.va, kMdpIntrStat);
+        if (st) wr32(gPanel.mdp.va, kMdpIntrClr, st);
     }
     if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(false);
 
@@ -505,6 +492,7 @@ extern "C" void yudi_panel_esd_start(void) {
         gPanel.lastRc = -10;
         return;
     }
+    (void)gPanel.mdp.open(kMdpPhys, kMdpSize);
     (void)gPanel.intf1.open(kIntf1Phys, kIntfSize);
     (void)gPanel.intf2.open(kIntf2Phys, kIntfSize);
     volatile uint32_t *dsis[2] = {gPanel.dsi0.va, gPanel.dsi1.va};
@@ -544,12 +532,13 @@ extern "C" size_t yudi_panel_esd_info(char *buf, size_t cap) {
     const uint32_t d1s = gPanel.dsi1.va ? rd32(gPanel.dsi1.va, kDsiStatus) : 0u;
     const uint32_t dm0 = gPanel.dsi0.va ? rd32(gPanel.dsi0.va, kDsiDmaCtrl) : 0u;
     const uint32_t ic0 = gPanel.dsi0.va ? rd32(gPanel.dsi0.va, kDsiIntCtrl) : 0u;
+    const uint32_t mdpSt = gPanel.mdp.va ? rd32(gPanel.mdp.va, kMdpIntrStat) : 0u;
     int n = snprintf(buf, cap,
-        "panel st=%u en=%u esd=(%u,%u) mask=%u rec=%u rc=%d pwm=(%u,%u) arm=%u prec=%u dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x dma_pa=%x\r\n",
+        "panel st=%u en=%u esd=(%u,%u) mask=%u rec=%u rc=%d pwm=(%u,%u) arm=%u prec=%u dsi0=(%x,%x) dsi1=(%x,%x) dma=%x ic=%x clk=%x lane=%x mdp_st=%x dma_pa=%x\r\n",
         gPanel.started, gPanel.enabled, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask,
         gPanel.recoveries, gPanel.lastRc, gPanel.lastPwmA, gPanel.lastPwmB, gPanel.pwmArmed, gPanel.pwmRecoveries,
         d0c, d0s, d1c, d1s, dm0, ic0,
-        gPanel.bootClkCtrl[0], gPanel.bootLaneCtrl[0], static_cast<uint32_t>(kCmdDmaPhys));
+        gPanel.bootClkCtrl[0], gPanel.bootLaneCtrl[0], mdpSt, static_cast<uint32_t>(kCmdDmaPhys));
     return n > 0 ? static_cast<size_t>(n) : 0u;
 }
 

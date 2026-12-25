@@ -1,29 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// VESA DSC 1.1 128-byte PPS + Novatek NT36532E page-0x10 DSC decoder registers for
-// Xiaomi Pad 6 Max 14 (yudi / m80 CSOT NT36532E Dual-DSI, 2880x1800 merged hdisplay, 720x20 slice, 8bpp/8bpc).
-// Matches SM8475 DSC_ENC_0/1 (fl=13, dec=646, sii=533, sdi=10, nfl=1402, slice_bpg=977, final_off=4336)
-// and upstream UniXNU-sheng ShengPanelPower.h / ShengDscPps.h (pic_width = full dual-link hdisplay 2880 = 0x0b40).
+// VESA DSC 1.1 128-byte PPS for Xiaomi Pad 6 Max 14 (yudi / m80 CSOT NT36532E Dual-Cascade,
+// 1440x1800 per physical DDIC chip / DSI link, 720x20 slice, 2 slices/chip, 8bpp/8bpc).
+// Silicon-verified against live SM8475 DSC_ENC_0/1 (0x0ae81100) and stock DisplayDxe
+// HAL_MDP_DSC_GetEncoderConfig (pic_width = 2880 / 2 = 1440 = 0x05a0, first_line_bpg_offset = 13).
+// Note: CSOT m80_42_02_0a does NOT use Tianma's qcom,mdss-dsc-config-by-manufacture-cmd
+// (0x90/0x91/0x92/0x9d vendor overrides must NOT be written to CSOT cascade chips).
 #pragma once
 #include <stdint.h>
 
-static const uint8_t kYudiNt36532DscEn[2] = {0x90u, 0x03u};
-
-// Novatek NT36532E page-0x10 register 0x91 (command + 16 DSC RC bytes, exact sheng_dsc_nt36532e_regs formula).
-static const uint8_t kYudiNt36532DscReg91[17] = {
-    0x91u, 0x89u, 0x28u, 0x00u, 0x14u, 0xd2u, 0x00u, 0x02u, 0x86u,
-    0x02u, 0x15u, 0x00u, 0x0au, 0x05u, 0x7au, 0x03u, 0xd1u,
-};
-
-// Novatek NT36532E page-0x10 register 0x92 (command + 2-byte final_offset = 4336 = 0x10f0).
-static const uint8_t kYudiNt36532DscReg92[3] = {0x92u, 0x10u, 0xf0u};
-
-// Novatek NT36532E post-PPS DSC latch + 120 Hz frame-rate control (matches sheng_nt36532e_post_pps).
-static const uint8_t kYudiNt36532DscPost[2] = {0x9du, 0x01u};
-static const uint8_t kYudiNt36532FpsB2[2]   = {0xb2u, 0x91u};
-static const uint8_t kYudiNt36532FpsB3[2]   = {0xb3u, 0x40u};
-
 static const uint8_t kYudiM80DscPps[128] = {
-    0x11u, 0x00u, 0x00u, 0x89u, 0x30u, 0x80u, 0x07u, 0x08u, 0x0bu, 0x40u, 0x00u, 0x14u, 0x02u, 0xd0u, 0x02u, 0xd0u,
+    0x11u, 0x00u, 0x00u, 0x89u, 0x30u, 0x80u, 0x07u, 0x08u, 0x05u, 0xa0u, 0x00u, 0x14u, 0x02u, 0xd0u, 0x02u, 0xd0u,
     0x02u, 0x00u, 0x02u, 0x86u, 0x00u, 0x20u, 0x02u, 0x15u, 0x00u, 0x0au, 0x00u, 0x0du, 0x05u, 0x7au, 0x03u, 0xd1u,
     0x18u, 0x00u, 0x10u, 0xf0u, 0x03u, 0x0cu, 0x20u, 0x00u, 0x06u, 0x0bu, 0x0bu, 0x33u, 0x0eu, 0x1cu, 0x2au, 0x38u,
     0x46u, 0x54u, 0x62u, 0x69u, 0x70u, 0x77u, 0x79u, 0x7bu, 0x7du, 0x7eu, 0x01u, 0x02u, 0x01u, 0x00u, 0x09u, 0x40u,

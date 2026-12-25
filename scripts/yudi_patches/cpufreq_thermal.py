@@ -87,27 +87,27 @@ CF_REPLS = [
      '                    while (want + 1 < l.count && l.khz[want] < gEFloorKHz) ++want;\n'
      '                }\n'
      '            }'),
-    # Stage 94 root-cause fix for NT36532E DSC FIFO underrun flash & App Store silent blackout:
-    # Vote SM8475 MM0 (MNOC_HF Display High-Frequency NoC BCM @ 0x50030) to max 0x3fff (16383)
-    # alongside SH0, MC0, and ACV (4 active-TCS commands -> capacity 24 >= 3*4+6 = 18 writes)
-    # so Adreno 730 900 MHz Metal bursts never starve DPU VIG0/VIG1 2880x1800@120Hz (2.49 GB/s).
+    # Stage 94/95 root-cause fix for NT36532E DSC FIFO underrun flash & App Store blackout:
+    # Vote BOTH SM8475 MM0 (MNOC_HF Display High-Frequency NoC BCM) and MM1 (MNOC_SF Multimedia NoC BCM)
+    # to max 0x3fff (16383) alongside SH0 and MC0 (4 active-TCS commands <= QcomRpmh 4-cmd/TCS hardware limit),
+    # and DO NOT assert ACV=8 (BIT(3) GPU_PERFMODE, which prioritized GFX over DPU VIG0/VIG1 in LLCC/MC0!).
     ('    BcmInfo mc0, sh0, acv;\n'
      '    bool ready;\n'
      '    bool inFlight;\n'
      '    unsigned inFlightCmds;\n'
      '    uint32_t pendingTier, pendingMc0, pendingSh0, pendingAcv;\n'
      '    uint32_t tier, mc0Vote, sh0Vote, acvVote, sends;',
-     '    BcmInfo mc0, sh0, mm0, acv;\n'
+     '    BcmInfo mc0, sh0, mm0, mm1, acv;\n'
      '    bool ready;\n'
      '    bool inFlight;\n'
      '    unsigned inFlightCmds;\n'
-     '    uint32_t pendingTier, pendingMc0, pendingSh0, pendingMm0, pendingAcv;\n'
-     '    uint32_t tier, mc0Vote, sh0Vote, mm0Vote, acvVote, sends;'),
+     '    uint32_t pendingTier, pendingMc0, pendingSh0, pendingMm0, pendingMm1, pendingAcv;\n'
+     '    uint32_t tier, mc0Vote, sh0Vote, mm0Vote, mm1Vote, acvVote, sends;'),
     ('struct MemBcmSnapshot {\n'
      '    uint32_t enabled, ready, tier, mc0Vote, sh0Vote, acvVote, mc0Unit, sh0Unit, sends;\n'
      '};',
      'struct MemBcmSnapshot {\n'
-     '    uint32_t enabled, ready, tier, mc0Vote, sh0Vote, mm0Vote, acvVote, mc0Unit, sh0Unit, sends;\n'
+     '    uint32_t enabled, ready, tier, mc0Vote, sh0Vote, mm0Vote, mm1Vote, acvVote, mc0Unit, sh0Unit, sends;\n'
      '};'),
     ('    s.mc0Vote = gMemBcm.mc0Vote;\n'
      '    s.sh0Vote = gMemBcm.sh0Vote;\n'
@@ -115,6 +115,7 @@ CF_REPLS = [
      '    s.mc0Vote = gMemBcm.mc0Vote;\n'
      '    s.sh0Vote = gMemBcm.sh0Vote;\n'
      '    s.mm0Vote = gMemBcm.mm0Vote;\n'
+     '    s.mm1Vote = gMemBcm.mm1Vote;\n'
      '    s.acvVote = gMemBcm.acvVote;'),
     ('    const bool okMc0 = findCmdDbBcm(dbVa, kCmdDbSize, "MC0", gMemBcm.mc0);\n'
      '    const bool okSh0 = findCmdDbBcm(dbVa, kCmdDbSize, "SH0", gMemBcm.sh0);\n'
@@ -131,9 +132,10 @@ CF_REPLS = [
      '    const bool okMc0 = findCmdDbBcm(dbVa, kCmdDbSize, "MC0", gMemBcm.mc0);\n'
      '    const bool okSh0 = findCmdDbBcm(dbVa, kCmdDbSize, "SH0", gMemBcm.sh0);\n'
      '    const bool okMm0 = findCmdDbBcm(dbVa, kCmdDbSize, "MM0", gMemBcm.mm0);\n'
+     '    const bool okMm1 = findCmdDbBcm(dbVa, kCmdDbSize, "MM1", gMemBcm.mm1);\n'
      '    (void)findCmdDbBcm(dbVa, kCmdDbSize, "ACV", gMemBcm.acv);\n'
      '    dbMap->release();\n'
-     '    if (!okMc0 && !okSh0 && !okMm0) return;\n'
+     '    if (!okMc0 && !okSh0 && !okMm0 && !okMm1) return;\n'
      '    IODeviceMemory *rscMem = IODeviceMemory::withRange(kRscBase, kRscSize);\n'
      '    gMemBcm.rscMap = rscMem ? rscMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;\n'
      '    if (rscMem) rscMem->release();\n'
@@ -141,9 +143,10 @@ CF_REPLS = [
      '    gMemBcm.rscVa = static_cast<uintptr_t>(gMemBcm.rscMap->getVirtualAddress());\n'
      '    gMemBcm.layout = qcom_rsc_layout(rd32(gMemBcm.rscVa, 0));\n'
      '    gMemBcm.ready = true;\n'
-     '    IOLog("[YUDI-BCM] ready mc0=0x%x(vcd=%u) sh0=0x%x(vcd=%u) mm0=0x%x(vcd=%u) acv=0x%x(vcd=%u)\\n",\n'
+     '    IOLog("[YUDI-BCM] ready mc0=0x%x(vcd=%u) sh0=0x%x(vcd=%u) mm0=0x%x(vcd=%u) mm1=0x%x(vcd=%u) acv=0x%x(vcd=%u)\\n",\n'
      '          gMemBcm.mc0.address, gMemBcm.mc0.vcd, gMemBcm.sh0.address, gMemBcm.sh0.vcd,\n'
-     '          gMemBcm.mm0.address, gMemBcm.mm0.vcd, gMemBcm.acv.address, gMemBcm.acv.vcd);'),
+     '          gMemBcm.mm0.address, gMemBcm.mm0.vcd, gMemBcm.mm1.address, gMemBcm.mm1.vcd,\n'
+     '          gMemBcm.acv.address, gMemBcm.acv.vcd);'),
     ('    gMemBcm.tier = gMemBcm.pendingTier;\n'
      '    gMemBcm.mc0Vote = gMemBcm.pendingMc0;\n'
      '    gMemBcm.sh0Vote = gMemBcm.pendingSh0;\n'
@@ -152,6 +155,7 @@ CF_REPLS = [
      '    gMemBcm.mc0Vote = gMemBcm.pendingMc0;\n'
      '    gMemBcm.sh0Vote = gMemBcm.pendingSh0;\n'
      '    gMemBcm.mm0Vote = gMemBcm.pendingMm0;\n'
+     '    gMemBcm.mm1Vote = gMemBcm.pendingMm1;\n'
      '    gMemBcm.acvVote = gMemBcm.pendingAcv;'),
     ('    uint32_t addrs[3] = {}, vals[3] = {}, voteX[3] = {}, voteY[3] = {};\n'
      '    uint8_t vcds[3] = {};\n'
@@ -173,12 +177,21 @@ CF_REPLS = [
      '        voteX[count] = mc0Vote;\n'
      '        voteY[count] = mc0Vote;\n'
      '        ++count;\n'
+     '    }\n'
+     '    if (gMemBcm.acv.found) {\n'
+     '        acvVote = kBps >= kSm8550AcvPerfmodeKBps ? kSm8550AcvPerfmode : 0u;\n'
+     '        addrs[count] = gMemBcm.acv.address;\n'
+     '        vcds[count] = gMemBcm.acv.vcd;\n'
+     '        voteY[count] = acvVote;\n'
+     '        fixed[count] = true;\n'
+     '        ++count;\n'
      '    }',
      '    uint32_t addrs[4] = {}, vals[4] = {}, voteX[4] = {}, voteY[4] = {};\n'
      '    uint8_t vcds[4] = {};\n'
      '    bool fixed[4] = {};\n'
      '    unsigned count = 0;\n'
-     '    uint32_t mc0Vote = 0, sh0Vote = 0, mm0Vote = 0, acvVote = 0;\n'
+     '    uint32_t mc0Vote = 0, sh0Vote = 0, mm0Vote = 0, mm1Vote = 0, acvVote = 0;\n'
+     '    (void)kSm8550AcvPerfmode; (void)kSm8550AcvPerfmodeKBps;\n'
      '    if (gMemBcm.sh0.found) {\n'
      '        sh0Vote = computeBcmVote(kBps, gMemBcm.sh0);\n'
      '        addrs[count] = gMemBcm.sh0.address;\n'
@@ -196,11 +209,19 @@ CF_REPLS = [
      '        ++count;\n'
      '    }\n'
      '    if (gMemBcm.mm0.found) {\n'
-     '        mm0Vote = 0x3fffu;\n'
+     '        mm0Vote = kBps ? 0x3fffu : 0u;\n'
      '        addrs[count] = gMemBcm.mm0.address;\n'
      '        vcds[count] = gMemBcm.mm0.vcd;\n'
      '        voteX[count] = mm0Vote;\n'
      '        voteY[count] = mm0Vote;\n'
+     '        ++count;\n'
+     '    }\n'
+     '    if (gMemBcm.mm1.found && count < 4u) {\n'
+     '        mm1Vote = kBps ? 0x3fffu : 0u;\n'
+     '        addrs[count] = gMemBcm.mm1.address;\n'
+     '        vcds[count] = gMemBcm.mm1.vcd;\n'
+     '        voteX[count] = mm1Vote;\n'
+     '        voteY[count] = mm1Vote;\n'
      '        ++count;\n'
      '    }'),
     ('    QcomRpmhWrite writes[16];\n'
@@ -223,14 +244,15 @@ CF_REPLS = [
      '    gMemBcm.pendingMc0 = mc0Vote;\n'
      '    gMemBcm.pendingSh0 = sh0Vote;\n'
      '    gMemBcm.pendingMm0 = mm0Vote;\n'
+     '    gMemBcm.pendingMm1 = mm1Vote;\n'
      '    gMemBcm.pendingAcv = acvVote;'),
     ('    if (n < capacity) n += (size_t)snprintf(out + n, capacity - n,\n'
      '        "mem_bcm enabled=%u ready=%u tier=%u mc0_vote=%u sh0_vote=%u acv_vote=%u mc0_unit=%u sh0_unit=%u sends=%u\\n",\n'
      '        s.memBcm.enabled, s.memBcm.ready, s.memBcm.tier, s.memBcm.mc0Vote, s.memBcm.sh0Vote, s.memBcm.acvVote,\n'
      '        s.memBcm.mc0Unit, s.memBcm.sh0Unit, s.memBcm.sends);',
      '    if (n < capacity) n += (size_t)snprintf(out + n, capacity - n,\n'
-     '        "mem_bcm enabled=%u ready=%u tier=%u mc0_vote=%u sh0_vote=%u mm0_vote=%u acv_vote=%u mc0_unit=%u sh0_unit=%u sends=%u\\n",\n'
-     '        s.memBcm.enabled, s.memBcm.ready, s.memBcm.tier, s.memBcm.mc0Vote, s.memBcm.sh0Vote, s.memBcm.mm0Vote, s.memBcm.acvVote,\n'
+     '        "mem_bcm enabled=%u ready=%u tier=%u mc0_vote=%u sh0_vote=%u mm0_vote=%u mm1_vote=%u acv_vote=%u mc0_unit=%u sh0_unit=%u sends=%u\\n",\n'
+     '        s.memBcm.enabled, s.memBcm.ready, s.memBcm.tier, s.memBcm.mc0Vote, s.memBcm.sh0Vote, s.memBcm.mm0Vote, s.memBcm.mm1Vote, s.memBcm.acvVote,\n'
      '        s.memBcm.mc0Unit, s.memBcm.sh0Unit, s.memBcm.sends);'),
 ]
 

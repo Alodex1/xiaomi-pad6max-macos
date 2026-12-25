@@ -25,16 +25,20 @@ def _extract_c_string(src: str, name: str) -> str:
 
 
 class TestWave4Turbo(unittest.TestCase):
-    def test_gpu_opp11_thermal_policy_unlock(self) -> None:
+    def test_gpu_opp8_safe_ceiling_and_thermal_policy(self) -> None:
         old_caps, new_caps = syd.THERMAL_POLICY_REPLS[0]
         self.assertIn("{8u, 7u, 6u, 4u}", old_caps)
-        self.assertIn("{11u, 9u, 7u, 4u}", new_caps)
+        self.assertIn("{8u, 7u, 6u, 4u}", new_caps)
         old_busy, new_busy = syd.THERMAL_POLICY_REPLS[1]
         self.assertIn("* 85ull", old_busy)
         self.assertIn("* 70ull", new_busy)
         old_d0, new_d0 = syd.THERMAL_POLICY_REPLS[2]
         self.assertIn("1344000u", old_d0)
         self.assertIn("if (!d2_severe_clip) return non_turbo_max_khz;", new_d0)
+        kits = (ROOT / "scripts" / "build-yudi-adreno730-kits.py").read_text(encoding="utf-8")
+        self.assertIn("(500000000, 0x100, 0, 0, 0)", kits)
+        self.assertIn("{.buswidth=0,.fixed=1,.perfmode=0,.perfmode_kbps=0}", kits)
+        self.assertNotIn("perfmode=8", kits)
 
     def test_cpufreq_hispeed_jump_25pct_and_d0_boost(self) -> None:
         self.assertIn(
@@ -42,11 +46,13 @@ class TestWave4Turbo(unittest.TestCase):
             CF_REPLS,
         )
         self.assertTrue(any("if (boost) want = nonTurboMax;" in new for _, new in CF_REPLS))
-        # Stage 94: MM0 (MNOC_HF Display BCM @ 0x50030) max vote 0x3fff (16383) + writes[24] capacity
+        # Stage 95: MM0 (MNOC_HF) + MM1 (MNOC_SF) max vote 0x3fff (16383), zero ACV=8 GPU hog, count <= 4
         self.assertTrue(any('findCmdDbBcm(dbVa, kCmdDbSize, "MM0", gMemBcm.mm0)' in new for _, new in CF_REPLS))
-        self.assertTrue(any("mm0Vote = 0x3fffu;" in new for _, new in CF_REPLS))
+        self.assertTrue(any('findCmdDbBcm(dbVa, kCmdDbSize, "MM1", gMemBcm.mm1)' in new for _, new in CF_REPLS))
+        self.assertTrue(any("mm0Vote = kBps ? 0x3fffu : 0u;" in new for _, new in CF_REPLS))
+        self.assertTrue(any("mm1Vote = kBps ? 0x3fffu : 0u;" in new for _, new in CF_REPLS))
         self.assertTrue(any("QcomRpmhWrite writes[24];" in new for _, new in CF_REPLS))
-        self.assertTrue(any("mm0_vote=%u" in new for _, new in CF_REPLS))
+        self.assertTrue(any("mm0_vote=%u mm1_vote=%u" in new for _, new in CF_REPLS))
 
     def test_wifi_turbo_ring_pool_and_mrrs(self) -> None:
         ath = (ROOT / "scripts" / "build-yudi-ath11k.py").read_text(encoding="utf-8")
@@ -93,12 +99,12 @@ class TestWave4Turbo(unittest.TestCase):
         self.assertNotIn("static char agent_jobs[", src)
         self.assertIn("*c=='_'", src)
 
-        # Verify builtin Stage 90 GPU + CPU turbo & Apple ID vmm-hide knobs
+        # Verify builtin Stage 95 GPU + CPU turbo & Apple ID vmm-hide knobs
         for knob in (
             "gpu-dcvs-span=1",
             "gpu-dcvs-min=3",
-            "gpu-dcvs-active-min=7",
-            "gpu-dcvs-display-top=1",
+            "gpu-dcvs-active-min=6",
+            "gpu-dcvs-display-top=0",
             "gpu-dcvs-boost-ms=1500",
             "cpufreq-min=1400",
             "cpufreq-d1-lmh-cap=0",
@@ -173,8 +179,6 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.CampoRemoteService",
             "com.apple.BiomeAgent",
             "com.apple.spotlightknowledged",
-            "com.apple.spotlightknowledged.updater",
-            "com.apple.spotlightknowledged.importer",
             "com.apple.hybridsearchd",
             "com.apple.AssistiveControl",
             "com.apple.AccessibilityUIServer",
@@ -209,12 +213,21 @@ class TestWave4Turbo(unittest.TestCase):
         self.assertIn("if (++highStreak == 6u)", esd)
         self.assertIn("curBl < 100", esd)
         self.assertIn("kIntStatW1c", esd)
-        self.assertIn("kYudiNt36532DscEn", esd)
-        self.assertIn("kYudiNt36532DscReg91", esd)
-        self.assertIn("kYudiNt36532DscReg92", esd)
-        self.assertIn("kYudiNt36532DscPost", esd)
+        self.assertIn("kDsiLaneCtrl  = 0x00acu;", esd)
+        self.assertIn("mdp_st=%x", esd)
+        self.assertNotIn("kYudiNt36532DscEn", esd)
+        self.assertNotIn("kYudiNt36532DscReg91", esd)
         pps_h = (ROOT / "package" / "YudiPanelM80Pps.h").read_text(encoding="utf-8")
-        self.assertIn("0x07u, 0x08u, 0x0bu, 0x40u", pps_h)  # 1800 x 2880 full dual-DSI hdisplay
+        self.assertIn("0x07u, 0x08u, 0x05u, 0xa0u", pps_h)  # 1800 x 1440 per-chip CSOT dual-cascade pic_width
+        self.assertNotIn("kYudiNt36532DscReg91", pps_h)
+        init_h = (ROOT / "package" / "YudiPanelM80Init.h").read_text(encoding="utf-8")
+        self.assertIn("kYudiM80OnCmds[1050]", init_h)
+        self.assertIn("0xd1, 0x28", init_h)
+        nld_bld = (ROOT / "scripts" / "build-yudi-legacy-display-27.py").read_text(encoding="utf-8")
+        self.assertIn("0x03ffffffu", nld_bld)
+        self.assertIn("0x0000e000u", nld_bld)
+        self.assertIn("0x77777777u", nld_bld)
+        self.assertIn("0x02366677u", nld_bld)
         # Guard: dsiRestoreVideoMode() must NEVER pulse kDsiReset after 0x29 DISPLAY_ON,
         # and doProbe() must NEVER call dsiEnterCmdMode() while DPU video scanout is active.
         restore_fn = esd[esd.index("void dsiRestoreVideoMode()"):esd.index("int doProbe()")]

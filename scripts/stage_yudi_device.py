@@ -497,14 +497,16 @@ GPU_DCVS_POLICY_REPLS: list[tuple[str, str]] = [
 ]
 
 # SM8475 Adreno 730v3 + 14-inch aluminum chassis thermal/DCVS tuning for UniXNU-sheng@632d260 ThermalPolicy.h:
-# - Unlock OPP 9/10/11 (815/862/900 MHz + 16.5 GB/s + ACV perfmode=8) under 88 C (was clamped to SM8550 top=8u = 765 MHz!)
-# - Preserve progressive GPU thermal safety at 88/92/96 C (11 -> 9 -> 7 -> 4) and SLEEPING (4) -> 1 (220 MHz)
-# - Lower GPU turbo jump busy threshold 85% -> 70% for snappier 900 MHz boost
+# - Cap sustained GPU ceiling at OPP 8 (765 MHz, cx-level=0x100 NOM, 12.5% faster than SM8550 680 MHz):
+#   capep.dts requires ACD (0x882b5ffd) + CX TURBO_L2 (0x1a0) above OPP 8 (815..900 MHz), and OPP 11 + ACV=8
+#   starved DPU VIG0/VIG1 scanout during App Store/Safari 3600x2100 video rendering, whereas OPP 8 is 100% stable!
+# - Preserve progressive GPU thermal safety at 88/92/96 C (8 -> 7 -> 6 -> 4) and SLEEPING (4) -> 1 (220 MHz)
+# - Lower GPU turbo jump busy threshold 85% -> 70% for snappier 765 MHz boost
 # - Uncap A510 E-cluster (d0) framing throttle on 14-inch tablet unless d2 is severely clipped (full 2.02 GHz XPC/app launch)
 THERMAL_POLICY_REPLS: list[tuple[str, str]] = [
     (
         "static const uint8_t kTierCap[4] SHENG_THERMAL_RO_CONST = {8u, 7u, 6u, 4u};",
-        "static const uint8_t kTierCap[4] SHENG_THERMAL_RO_CONST = {11u, 9u, 7u, 4u};",
+        "static const uint8_t kTierCap[4] SHENG_THERMAL_RO_CONST = {8u, 7u, 6u, 4u};",
     ),
     (
         "if (sum_ns && (sum_busy * 100ull > sum_ns * 85ull || run_ns >= 32000000ull || display_bound)) {",

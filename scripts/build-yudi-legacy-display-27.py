@@ -237,11 +237,29 @@ if 'kBootStride=0x2fa0;' in nld_txt:
 require('kBootStride=0x2d00;' in nld_txt, 'NativeLegacyDisplay.cpp missing yudi kBootStride=0x2d00')
 if 'IODeviceMemory::withRange(0xae01000,0x8f000);' in nld_txt:
     # Align MDP mapping base/length to 16 KiB (0xae00000+0x84000) so both 4K and 16K kernels succeed,
-    # then offset mdp by +0x1000 back to 0xae01000.
+    # then offset mdp by +0x1000 back to 0xae01000 AND upgrade SSPP_VIG_0/1 from UEFI's 60 Hz splash
+    # low-priority QoS LUTs (CREQ_LUT_1=0x00112234 priority 0..1, DANGER_LUT=0x3ffff) to SM8475 capep.dts
+    # 120 Hz real-time urgent QoS LUTs (DANGER=0x03ffffff, SAFE=0x0000e000, CREQ=0x77777777/0x02366677)
+    # so Adreno 730 Metal bursts never starve dual-DSI VIG0/VIG1 scanout or trigger NT36532E ESD_ERR!
     nld_txt = nld_txt.replace('IODeviceMemory::withRange(0xae01000,0x8f000);', 'IODeviceMemory::withRange(0xae00000,0x84000);', 1)
     nld_txt = nld_txt.replace(
         'mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());',
-        'mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()+0x1000);',
+        'mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress()+0x1000);\n'
+        '        {\n'
+        '            const uint32_t preD=mdp[(0x4000+0x60)/4],preS=mdp[(0x4000+0x64)/4],preC0=mdp[(0x4000+0x74)/4],preC1=mdp[(0x4000+0x78)/4],preSt=mdp[0x14/4];\n'
+        '            for(uint32_t vig:kVig){\n'
+        '                mdp[(vig+0x60)/4]=0x03ffffffu; /* SSPP_DANGER_LUT (120Hz linear urgent) */\n'
+        '                mdp[(vig+0x64)/4]=0x0000e000u; /* SSPP_SAFE_LUT */\n'
+        '                mdp[(vig+0x74)/4]=0x77777777u; /* SSPP_CREQ_LUT_0 (max RT priority 7) */\n'
+        '                mdp[(vig+0x78)/4]=0x02366677u; /* SSPP_CREQ_LUT_1 (capep.dts 120Hz RT) */\n'
+        '                mdp[(vig+0x6c)/4]=mdp[(vig+0x6c)/4]|0x1u; /* SSPP_QOS_CTRL DANGER_SAFE_EN */\n'
+        '            }\n'
+        '            if(preSt)mdp[0x18/4]=preSt; /* clear boot MDP_INTR_STATUS so runtime underruns read cleanly */\n'
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        '            mdp[kCtlFlush/4]=0x3u;\n'
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        '            IOLog("[YUDI-DPU-QOS] vig0_1 danger=%x->3ffffff safe=%x->e000 creq=%x/%x->77777777/2366677 pre_st=%x\\n",preD,preS,preC0,preC1,preSt);\n'
+        '        }',
         1,
     )
 require('IODeviceMemory::withRange(0xae00000,0x84000);' in nld_txt, 'NativeLegacyDisplay.cpp missing yudi 16K-aligned MDP range 0xae00000+0x84000')

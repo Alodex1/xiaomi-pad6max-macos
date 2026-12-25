@@ -170,7 +170,7 @@ gpu_opps = [
 gmu_opps = [
     (0, 0, 0, 0, 0),
     (200000000, 0x40, 0, 0, 0),
-    (500000000, 0x80, 0, 0, 0),
+    (500000000, 0x100, 0, 0, 0),
 ]
 bws = sorted({e[2] for e in gpu_opps})
 (gmu_out / 'ShengGmuVotesSource.h').write_text(
@@ -188,7 +188,7 @@ bws = sorted({e[2] for e in gpu_opps})
     'static const AdrenoHfiBcm sheng_bcm_policy[3]={\n'
     '{.buswidth=16,.fixed=0,.perfmode=0,.perfmode_kbps=0},\n'
     '{.buswidth=4,.fixed=0,.perfmode=0,.perfmode_kbps=0},\n'
-    '{.buswidth=0,.fixed=1,.perfmode=8,.perfmode_kbps=16500000},\n'
+    '{.buswidth=0,.fixed=1,.perfmode=0,.perfmode_kbps=0},\n'
     '};\n'
 )
 
