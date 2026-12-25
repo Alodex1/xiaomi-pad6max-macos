@@ -182,9 +182,15 @@ class TestWave4Turbo(unittest.TestCase):
         esd = (ROOT / "package" / "YudiPanelEsd.cpp").read_text(encoding="utf-8")
         self.assertIn("if (gPanel.enabled >= 2u && yudi_backlight_pwm_read", esd)
         self.assertIn("IOSleep(100);", esd)
-        self.assertIn("if (++highStreak == 2u)", esd)
+        self.assertIn("if (++highStreak == 3u)", esd)
+        self.assertIn("curBl < 100", esd)
         self.assertIn("kIntStatW1c", esd)
-        self.assertIn("cabcOff", esd)
+        # Guard: dsiRestoreVideoMode() must NEVER pulse kDsiReset after 0x29 DISPLAY_ON,
+        # and doProbe() must NEVER call dsiEnterCmdMode() while DPU video scanout is active.
+        restore_fn = esd[esd.index("void dsiRestoreVideoMode()"):esd.index("int doProbe()")]
+        self.assertNotIn("kDsiReset", restore_fn)
+        probe_fn = esd[esd.index("int doProbe()"):esd.index("int doRecover()")]
+        self.assertNotIn("dsiEnterCmdMode", probe_fn)
 
         kb = (ROOT / "scripts" / "yudi_patches" / "keyboard.py").read_text(encoding="utf-8")
         self.assertIn("unsigned khz = 400, backlight = 0;", kb)

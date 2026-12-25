@@ -229,12 +229,10 @@ void dsiRestoreVideoMode() {
         const uint32_t ctrl = gPanel.bootCtrl[i];
         wr32(dsis[i], kDsiCtrl, ctrl & ~(kCtrlEn | kCtrlVidEn | kCtrlCmdEn));
     }
-    // Soft-reset DSI0/DSI1 FSMs and clear sticky W1C status bits before re-entering video mode
-    // so CMD/VID contention (DSI_STATUS bit 13 = 0x2000) and INT_CTRL sticky status do not linger.
-    for (unsigned i = 0; i < 2; ++i) wr32(dsis[i], kDsiReset, 1u);
-    IOSleep(1);
+    IODelay(50);
+    // Clear sticky W1C interrupt status bits WITHOUT pulsing DSI_SOFT_RESET after 0x29 DISPLAY_ON
+    // (matches ShengDisplayStandby.cpp:520; resetting DSI FSMs after DISPLAY_ON breaks NT36532E DSC video lock).
     for (unsigned i = 0; i < 2; ++i) {
-        wr32(dsis[i], kDsiReset, 0u);
         const uint32_t ic = rd32(dsis[i], kDsiIntCtrl);
         wr32(dsis[i], kDsiIntCtrl, (ic & ~kIntDmaMask) | kIntStatW1c);
     }
@@ -247,20 +245,41 @@ void dsiRestoreVideoMode() {
     }
 }
 
+// Non-destructive live probe (matches ShengDisplayStandby.cpp sendDualDsiPacket inVideoMode=true):
+// NEVER disables VID_MODE_EN or pulses DSI_SOFT_RESET while DPU INTF_1/2 are scanning out video.
+// Instead, enables CMD_MODE_EN alongside VID_MODE_EN, syncs to VIDEO_DONE (BLLP vertical blanking),
+// transmits a 4-byte LP DCS NOP, and restores DMA_CTRL/CTRL cleanly.
 int doProbe() {
     if (!gPanel.tlmm.va || !gPanel.dsi0.va || !gPanel.dsi1.va || !gPanel.dmaBuf.va)
         return -1;
     if (__atomic_exchange_n(&gPanel.recovering, 1u, __ATOMIC_ACQ_REL))
         return -2;
-    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(true);
-    dsiEnterCmdMode(gPanel.dsi0.va, 0u);
-    dsiEnterCmdMode(gPanel.dsi1.va, 1u);
+
+    volatile uint32_t *dsis[2] = {gPanel.dsi0.va, gPanel.dsi1.va};
+    uint32_t savedCtrl[2] = {}, savedDma[2] = {};
+    for (unsigned i = 0; i < 2; ++i) {
+        savedCtrl[i] = rd32(dsis[i], kDsiCtrl);
+        savedDma[i] = rd32(dsis[i], kDsiDmaCtrl);
+        wr32(dsis[i], kDsiCtrl, savedCtrl[i] | kCtrlEn | kCtrlCmdEn);
+        const uint32_t ic = rd32(dsis[i], kDsiIntCtrl);
+        wr32(dsis[i], kDsiIntCtrl, (ic & ~kIntDmaMask) | kIntDmaDone | (1u << 16));
+    }
+
+    // Sync to EOF (VIDEO_DONE bit 16) so the LP NOP launches cleanly inside BLLP.
+    if (rd32(dsis[0], kDsiStatus) & kStatusVidBsy) {
+        for (unsigned wait = 0; wait < 200u; ++wait) {
+            if (rd32(dsis[0], kDsiIntCtrl) & (1u << 16)) break;
+            IODelay(100);
+        }
+    }
 
     const uint8_t nopCmd[1] = {0x00u}; // MIPI DCS NOP (non-destructive)
     const int rc = sendDsiBroadcastCmd(0x05u, nopCmd, 1u) ? 0 : -4;
 
-    dsiRestoreVideoMode();
-    if (&yudi_dpu_vblank_suspend) yudi_dpu_vblank_suspend(false);
+    for (unsigned i = 0; i < 2; ++i) {
+        wr32(dsis[i], kDsiDmaCtrl, savedDma[i]);
+        wr32(dsis[i], kDsiCtrl, savedCtrl[i]);
+    }
     gPanel.lastRc = rc;
     __atomic_store_n(&gPanel.recovering, 0u, __ATOMIC_RELEASE);
     return rc;
@@ -322,25 +341,15 @@ int doRecover() {
         rc = -5;
     }
 
-    // 3c. Disable NT36532E CABC (stock yudi-dtbo.dts mi,mdss-dsi-cabcoff-command) before Sleep Out
-    // so content-adaptive PWM modulation stays off across panel recoveries.
-    if (rc == 0) {
-        const uint8_t page10[2] = {0xffu, 0x10u};
-        const uint8_t reloadOff[2] = {0xfbu, 0x01u};
-        const uint8_t cabcOff[2] = {0x55u, 0x00u};
-        (void)sendDsiBroadcastCmd(0x15u, page10, sizeof(page10));
-        (void)sendDsiBroadcastCmd(0x15u, reloadOff, sizeof(reloadOff));
-        (void)sendDsiBroadcastCmd(0x15u, cabcOff, sizeof(cabcOff));
-    }
-
-    // 3d. Send MIPI DCS 0x11 (EXIT_SLEEP_MODE, stock 100ms) -> 0x29 (SET_DISPLAY_ON, stock 20ms)
+    // 3c. Send MIPI DCS 0x11 (EXIT_SLEEP_MODE, 120ms) -> 0x29 (SET_DISPLAY_ON, 20ms) as proper DCS short writes
+    // (KTZ8866 BL_CFG1 0x02:52 clears PWM_ENABLE=0 in hardware so CABC cannot black out LEDs).
     if (rc == 0) {
         const uint8_t sleepOut[1] = {0x11u};
         const uint8_t dispOn[1] = {0x29u};
         if (!sendDsiBroadcastCmd(0x05u, sleepOut, 1u)) {
             rc = -6;
         } else {
-            IOSleep(100);
+            IOSleep(120);
             if (!sendDsiBroadcastCmd(0x05u, dispOn, 1u)) rc = -7;
             else IOSleep(20);
         }
@@ -382,8 +391,9 @@ void panelEsdWorker(void *, wait_result_t) {
         IOSleep(100);
         const int32_t curBl = (&native_backlight_stats) ? native_backlight_stats[2] : -1;
         const bool sysSleep = (__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
-        // backlight.py awake floor is 24; only suppress ESD recovery below 20 or during explicit sleep
-        const bool asleep = sysSleep || (curBl == 0) || (curBl > 0 && curBl < 20) ||
+        // macOS awake brightness levels are kMinLevel..kMaxLevel (100..2047); curBl==24 is display-sleep floor.
+        // Suppress ESD recovery while the display is asleep (curBl < 100) so lock-screen sleep never triggers resets.
+        const bool asleep = sysSleep || (curBl == 0) || (curBl > 0 && curBl < 100) ||
                             (yudi_backlight_is_asleep && yudi_backlight_is_asleep() != 0);
         // Detect display wake (backlight 0 -> >0) and verify NT36532 touch firmware survived sleep
         if (prevBl == 0 && curBl > 0) {
@@ -404,9 +414,9 @@ void panelEsdWorker(void *, wait_result_t) {
         const uint32_t e1 = gpioIn(kPinEsd1);
         if (e0 || e1) {
             gPanel.lastEsdMask = (e1 << 1) | e0;
-            // Require 200ms (2 x 100ms) sustained ESD pin HIGH: filters sub-100ms transients while
-            // recovering real NT36532E ESD latches ~10x faster (~0.35s instead of 3.2s blackout).
-            if (++highStreak == 2u) {
+            // Require 300ms (3 x 100ms) sustained ESD pin HIGH: filters transient glitches while
+            // recovering real NT36532E ESD latches ~10x faster (~0.45s instead of 3.2s blackout).
+            if (++highStreak == 3u) {
                 const int rc = doRecover();
                 IOLog("YudiPanelEsd: recover #%u rc=%d esd=(%u,%u) mask=%u\n",
                       gPanel.recoveries, rc, gpioIn(kPinEsd0), gpioIn(kPinEsd1), gPanel.lastEsdMask);
