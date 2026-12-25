@@ -19,7 +19,7 @@ extern "C" {
 #define YUDI_MT_MAX_REPORT       144u
 #define YUDI_MT_MAX_OUT          3u
 #define YUDI_MT_JUMP_COUNTS      300
-#define YUDI_MT_STAGE_TIMEOUT_MS 8u
+#define YUDI_MT_STAGE_TIMEOUT_MS 25u
 
 /* Physical surface dimensions for yudi Nanosic 803 touchpad (hundredths of mm):
  * 95.20 mm x 63.50 mm -> X in [-4760, +4760], Y in [0, +6350] (via Apple HSTFrameParser 2*Y + 5000). */

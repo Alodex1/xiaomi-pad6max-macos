@@ -697,11 +697,11 @@ static void handleConsoleCmd(const char *cmd) {
     } else if (!strcmp(cmd, "kbd")) {
         if (&native_keyboard_stats) {
             snprintf(buf, sizeof(buf),
-                     "kbd st=%d det=%d eng=0x%x rom=0x%x irq=%d fr=%d rep=0x%x att=0x%x hall=0x%x en=%d i2c_err=%d se_irq=%d last_err=0x%x cmd=%d auth=0x%x\r\n",
+                     "kbd st=%d det=%d eng=0x%x rom=0x%x irq=%d fr=%d rep=0x%x att=0x%x hall=0x%x en=%d i2c_err=%d se_irq=%d last_err=0x%x cmd=%d auth=0x%x palms=%d\r\n",
                      native_keyboard_stats[0], native_keyboard_stats[1], native_keyboard_stats[2], native_keyboard_stats[3],
                      native_keyboard_stats[5], native_keyboard_stats[6], native_keyboard_stats[7], native_keyboard_stats[8],
                      native_keyboard_stats[9], native_keyboard_stats[10], native_keyboard_stats[11], native_keyboard_stats[12],
-                     native_keyboard_stats[13], native_keyboard_stats[14], native_keyboard_stats[15]);
+                     native_keyboard_stats[13], native_keyboard_stats[14], native_keyboard_stats[15], native_keyboard_stats[16]);
             conPrint(buf);
         }
         if (&native_keyboard_hid_stats && &native_keyboard_touch_range) {

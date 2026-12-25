@@ -71,10 +71,22 @@ CF_REPLS = [
     ('    gBoostEnabled = (boostEn != 0);',
      '    // SM8475 yudi: ignore PE_builtin_boot_args cpufreq-boost=1 (SM8475 3.19 GHz is already non-turbo); only enable turbo if cpufreq-boost=2.\n'
      '    gBoostEnabled = (boostEn >= 2u) ? boostEn : 0u;'),
-    # Wave 4 CPU turbo: lower hispeed jump threshold 75% -> 45% so app launches and burst workloads
-    # jump immediately to full cluster clocks (2.02 / 2.75 / 3.19 GHz) in a single 16 ms window.
+    # Stage 90 CPU instant launch turbo: lower hispeed jump 75% -> 25% and extend HID/touch boost
+    # to d0 (A510 E-cluster) too so app-launch XPC/LaunchServices/WindowServer bursts hit full
+    # 2.02 / 2.75 / 3.19 GHz in a single 8-16 ms window (thermal ceilings still apply after boost).
     ('            if (busy[d] < 750) {',
-     '            if (busy[d] < 450) {'),
+     '            if (busy[d] < 250) {'),
+    ('            } else if (gEFloorKHz && l.khz[nonTurboMax] >= 1500000) {\n'
+     '                // Keep CPU0-2 (A510/E, which services default GIC SPIs) above 307 MHz to avoid 125 ms spinlock timeouts.\n'
+     '                while (want + 1 < l.count && l.khz[want] < gEFloorKHz) ++want;\n'
+     '            }',
+     '            } else {\n'
+     '                if (boost) want = nonTurboMax;\n'
+     '                else if (gEFloorKHz && l.khz[nonTurboMax] >= 1500000) {\n'
+     '                    // Keep CPU0-3 (A510/E, which services default GIC SPIs) above floor to avoid spinlock timeouts.\n'
+     '                    while (want + 1 < l.count && l.khz[want] < gEFloorKHz) ++want;\n'
+     '                }\n'
+     '            }'),
 ]
 
 TH_HREPLS = [

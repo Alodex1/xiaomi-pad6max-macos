@@ -395,12 +395,10 @@ void panelEsdWorker(void *, wait_result_t) {
         }
         highStreak = 0;
 
-        // Secondary silent-blackout detector: on yudi, KTZ8866 BL_CFG1 (0x02)=0x53 has PWM_ENABLE=1.
-        // Live silicon testing proved KTZ8866 PWM2DIG can transiently read (0,0) during active web/video
-        // rendering while bl>0 is still lit, causing destructive 1.5s black-flash false recoveries.
-        // Under panel-esd=1, keep PWM2DIG sampling read-only and restrict doRecover() to genuine 3.0s
-        // hardware ESD_ERR GPIO 20/116 faults; aggressive silent PWM_OUT=0 recovery requires panel-esd=2.
-        if (yudi_backlight_pwm_read && (++pwmPollDiv >= 2u)) {
+        // Secondary silent-blackout detector: strictly gated behind panel-esd=2 so under default
+        // panel-esd=1, ZERO periodic polledXfer/restoreEngine I2C traffic touches KTZ8866 buses
+        // (KTZ8866 BL_CFG1 bit 0 PWM_ENABLE is cleared at boot so CABC PWM_OUT cannot black out LEDs).
+        if (gPanel.enabled >= 2u && yudi_backlight_pwm_read && (++pwmPollDiv >= 2u)) {
             pwmPollDiv = 0;
             uint32_t pa = 0, pb = 0, ca = 0, cb = 0;
             if (yudi_backlight_pwm_read(&pa, &pb, &ca, &cb) == 0) {

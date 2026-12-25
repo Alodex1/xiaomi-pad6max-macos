@@ -640,11 +640,17 @@ extern volatile uint32_t native_gpu_perf_vote[2] __attribute__((weak_import));
 extern volatile uint32_t native_gpu_dcvs[6] __attribute__((weak_import));
 extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
+extern volatile uint32_t native_vmm_hide_hits __attribute__((weak_import));
 static int yudi_telemetry SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   char *buf = IOMallocData(2048);
   if (!buf) return ENOMEM;
   size_t off = 0;
+  if (&native_vmm_hide_hits) {
+    int n = snprintf(buf + off, 2048 - off, "vmm_hide_hits=%u\\n",
+                     __atomic_load_n(&native_vmm_hide_hits, __ATOMIC_RELAXED));
+    if (n > 0 && (size_t)n < 2048 - off) off += (size_t)n;
+  }
   if (&native_thermal_now && &native_thermal_info) {
     int n = snprintf(buf + off, 2048 - off,
                      "thermal st=%u samp=%u d0=%d d1=%d d2=%d cpuss=%d gpu=%d other=%d\\n",

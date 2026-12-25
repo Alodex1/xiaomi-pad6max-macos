@@ -180,7 +180,8 @@ KBP_REPLS = [
      '    if (start(&kb->bus)) {bump(11); return GeniFailed;}\n'
      '    int result = GeniPending;\n'
      '    for (unsigned step = 0; step < 3 && result == GeniPending; ++step) {\n'
-     '        const uint64_t endMs = nowMs() + ms;\n'
+     '        const uint64_t startMs = nowMs();\n'
+     '        const uint64_t endMs = startMs + ms;\n'
      '        while (result == GeniPending) {\n'
      '            const uint32_t st = rd32(kb->se.va, GENI_M_IRQ_STATUS);\n'
      '            if (st) {\n'
@@ -190,8 +191,10 @@ KBP_REPLS = [
      '                bump(12);\n'
      '                if (result != GeniPending) break;\n'
      '            }\n'
-     '            if (nowMs() >= endMs) break;\n'
-     '            IOSleep(1);\n'
+     '            const uint64_t curMs = nowMs();\n'
+     '            if (curMs >= endMs) break;\n'
+     '            if (curMs - startMs < 4u) IODelay(40);\n'
+     '            else IOSleep(1);\n'
      '        }\n'
      '        if (result == GeniPending) result = geni_i2c_timeout(&kb->bus);\n'
      '    }\n'
@@ -246,13 +249,15 @@ KBP_REPLS = [
      '            __atomic_load_n(&kb->authTokenReady, __ATOMIC_ACQUIRE) != 0)\n'
      '            clear_wait(current_thread(), THREAD_AWAKENED);\n'
      '        else thread_block(THREAD_CONTINUE_NULL);',
-     '        // Stage-4.12k low-risk poll: rising-edge latch (kIntrStatus & 1u) + 5 ms idle sleep + 50 ms fallback safety read.\n'
+     '        // Adaptive low-latency poll: rising-edge latch + 1 ms active cadence (120+ Hz trackpad/gestures)\n'
+     '        // for 300 ms after any edge/input, relaxing to 5 ms idle sleep + 50 ms fallback safety read.\n'
      '        static uint64_t lastFallbackMs = 0;\n'
      '        const bool edge = (rd32(pin(PinIrq), kIntrStatus) & 1u) != 0;\n'
      '        const uint64_t pollNow = nowMs();\n'
      '        if (edge) {\n'
      '            wr32(pin(PinIrq), kIntrStatus, 0);\n'
      '            __atomic_fetch_add(&kb->mcuIrqs, 1, __ATOMIC_RELEASE);\n'
+     '            gKbdLastInputMs = pollNow;\n'
      '            lastFallbackMs = pollNow;\n'
      '        } else if (pollNow - lastFallbackMs >= 50u) {\n'
      '            lastFallbackMs = pollNow;\n'
@@ -260,7 +265,8 @@ KBP_REPLS = [
      '        }\n'
      '        kb->service.step(io);\n'
      '        if (rd32(pin(PinIrq), kIntrStatus) & 1u) continue;\n'
-     '        IOSleep(5);'),
+     '        const bool active = gKbdLastInputMs && (nowMs() - gKbdLastInputMs < 300u);\n'
+     '        IOSleep(active ? 1 : 5);'),
     ('bool powerOn() {\n'
      '    setOutput(PinSleep, false);\n'
      '    setOutput(PinReset, false);\n'
@@ -477,6 +483,6 @@ KBP_REPLS = [
      '        if (kb->reloads >= 3) { IOSleep(5000); return false; }\n'
      '        ++kb->reloads;'),
     ('    unsigned khz = 1000, backlight = 0;',
-     '    unsigned khz = 100, backlight = 0;'),
+     '    unsigned khz = 400, backlight = 0;'),
 ]
 

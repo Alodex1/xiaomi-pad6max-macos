@@ -36,11 +36,12 @@ class TestWave4Turbo(unittest.TestCase):
         self.assertIn("1344000u", old_d0)
         self.assertIn("if (!d2_severe_clip) return non_turbo_max_khz;", new_d0)
 
-    def test_cpufreq_hispeed_jump_45pct(self) -> None:
+    def test_cpufreq_hispeed_jump_25pct_and_d0_boost(self) -> None:
         self.assertIn(
-            ("            if (busy[d] < 750) {", "            if (busy[d] < 450) {"),
+            ("            if (busy[d] < 750) {", "            if (busy[d] < 250) {"),
             CF_REPLS,
         )
+        self.assertTrue(any("if (boost) want = nonTurboMax;" in new for _, new in CF_REPLS))
 
     def test_wifi_turbo_ring_pool_and_mrrs(self) -> None:
         ath = (ROOT / "scripts" / "build-yudi-ath11k.py").read_text(encoding="utf-8")
@@ -87,15 +88,22 @@ class TestWave4Turbo(unittest.TestCase):
         self.assertNotIn("static char agent_jobs[", src)
         self.assertIn("*c=='_'", src)
 
-        # Verify builtin Wave 4 GPU + CPU turbo knobs
+        # Verify builtin Stage 90 GPU + CPU turbo & Apple ID vmm-hide knobs
         for knob in (
             "gpu-dcvs-span=1",
-            "gpu-dcvs-min=1",
-            "gpu-dcvs-active-min=5",
+            "gpu-dcvs-min=3",
+            "gpu-dcvs-active-min=7",
             "gpu-dcvs-display-top=1",
+            "gpu-dcvs-boost-ms=1500",
+            "cpufreq-min=1400",
             "cpufreq-d1-lmh-cap=0",
             "cpufreq-frame-pct=80",
             "cpufreq-boost-ms=1500",
+            "AppleIDSettings",
+            "appleaccountd",
+            "accountsd",
+            "cloudd",
+            "SystemSettings",
         ):
             self.assertIn(knob, src)
 
@@ -105,7 +113,6 @@ class TestWave4Turbo(unittest.TestCase):
         # Key Wave 4 & 5 bloat targets are disabled
         for must_disable_job in (
             "com.apple.mlhostd",
-            "com.apple.softwareupdated",
             "com.apple.metadata.mds",
             "com.apple.prngseedd",
             "com.apple.installandsetup.systemmigrationd",
@@ -154,9 +161,32 @@ class TestWave4Turbo(unittest.TestCase):
             "com.apple.storeassetd",
             "com.apple.airportd",
             "com.apple.bluetoothd",
+            "com.apple.photolibraryd",
+            "com.apple.cloudphotod",
+            "com.apple.CloudPhotosConfiguration",
+            "com.apple.softwareupdated",
         }
         disabled_all = set(jobs) | set(agents)
         self.assertEqual(protected & disabled_all, set())
+
+    def test_stage90_backlight_esd_and_trackpad_fixes(self) -> None:
+        bl = (ROOT / "scripts" / "yudi_patches" / "backlight.py").read_text(encoding="utf-8")
+        self.assertIn("pureI2cCfg1 = (uint8_t)(gBootRegs[idx][0] & ~0x01u)", bl)
+        self.assertIn("backlight-pwm", bl)
+
+        esd = (ROOT / "package" / "YudiPanelEsd.cpp").read_text(encoding="utf-8")
+        self.assertIn("if (gPanel.enabled >= 2u && yudi_backlight_pwm_read", esd)
+
+        kb = (ROOT / "scripts" / "yudi_patches" / "keyboard.py").read_text(encoding="utf-8")
+        self.assertIn("unsigned khz = 400, backlight = 0;", kb)
+        self.assertIn("IODelay(40)", kb)
+        self.assertIn("IOSleep(active ? 1 : 5)", kb)
+
+        mt_h = (ROOT / "package" / "YudiTrackpadMtFrame.h").read_text(encoding="utf-8")
+        self.assertIn("#define YUDI_MT_STAGE_TIMEOUT_MS 25u", mt_h)
+
+        stage = (ROOT / "scripts" / "stage_yudi_device.py").read_text(encoding="utf-8")
+        self.assertIn("native_vmm_hide_hits", stage)
 
     def test_adt_maxvnodes_roundtrip(self) -> None:
         root = patch_yudi_adt.AdtNode(
