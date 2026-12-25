@@ -181,10 +181,16 @@ class TestWave4Turbo(unittest.TestCase):
 
         esd = (ROOT / "package" / "YudiPanelEsd.cpp").read_text(encoding="utf-8")
         self.assertIn("if (gPanel.enabled >= 2u && yudi_backlight_pwm_read", esd)
-        self.assertIn("IOSleep(100);", esd)
-        self.assertIn("if (++highStreak == 3u)", esd)
+        self.assertIn("IOSleep(500);", esd)
+        self.assertIn("if (++highStreak == 6u)", esd)
         self.assertIn("curBl < 100", esd)
         self.assertIn("kIntStatW1c", esd)
+        self.assertIn("kYudiNt36532DscEn", esd)
+        self.assertIn("kYudiNt36532DscReg91", esd)
+        self.assertIn("kYudiNt36532DscReg92", esd)
+        self.assertIn("kYudiNt36532DscPost", esd)
+        pps_h = (ROOT / "package" / "YudiPanelM80Pps.h").read_text(encoding="utf-8")
+        self.assertIn("0x07u, 0x08u, 0x0bu, 0x40u", pps_h)  # 1800 x 2880 full dual-DSI hdisplay
         # Guard: dsiRestoreVideoMode() must NEVER pulse kDsiReset after 0x29 DISPLAY_ON,
         # and doProbe() must NEVER call dsiEnterCmdMode() while DPU video scanout is active.
         restore_fn = esd[esd.index("void dsiRestoreVideoMode()"):esd.index("int doProbe()")]
