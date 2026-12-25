@@ -249,7 +249,151 @@ def main() -> None:
         "sysmem_3d.cpp A730 sysmem CCU color_offset 0x100000",
     )
 
-    # 5b. emitter.cpp: enable all 10 A740 UBWC-UCHE coherent barriers & GMEM/SYSMEM policy paths for A730
+    # 5b. ib_writer.cpp: A730 UCHE_CACHE_WAYS=0 + full A2D sysmem clear-sync blit/UCHE/depth cache coherency
+    #     (fixes RenderBox STENCIL8 stencil-then-cover Lock Screen 16:12 Big Clock triangle artifacts!)
+    ib_writer_path = nm / "cpp/pm4-a740/src/ib_writer.cpp"
+    patch_replace(
+        ib_writer_path,
+        "    NmEmitStatus st = emit_ev(CCU_CLEAN_COLOR);\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    if (ds_cleared) {\n"
+        "        st = emit_ev(CCU_CLEAN_DEPTH);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    static const bool sSplitAllBarriersClr = []() {\n"
+        "        const char *e = getenv(\"NATIVE_METAL_SPLIT_ALL_BARRIERS\");\n"
+        "        return e && e[0] != '\\0' && e[0] != '0';\n"
+        "    }();\n"
+        "    const bool split_clr_sync = sSplitAllBarriersClr || is_a750();\n"
+        "    if (split_clr_sync) {\n"
+        "        st = emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (ds_cleared) {\n"
+        "        st = emit_ev(CCU_INVALIDATE_DEPTH);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (color_cleared) {\n"
+        "        st = emit_ev(CCU_INVALIDATE_COLOR);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    dirty_domains_ &= ~(NM_DIRTY_CCU_COLOR | NM_DIRTY_BLIT_CACHE);\n"
+        "    ccu_color_multi_mrt_or_layered_ = false;\n"
+        "    if (ds_cleared) {\n"
+        "        dirty_domains_ &= ~NM_DIRTY_CCU_DEPTH;\n"
+        "        barrier_depth_ccu_invalidated_ = true;\n"
+        "    }\n"
+        "    if (color_cleared) {\n"
+        "        barrier_color_ccu_invalidated_ = true;\n"
+        "    }\n"
+        "    if (barrier_color_ccu_invalidated_ && barrier_depth_ccu_invalidated_) {\n"
+        "        barrier_ccu_invalidated_ = true;\n"
+        "    }\n"
+        "    // Keep barrier_uche_invalidated_ = false so a subsequent TPL1 read of a clear-only pass\n"
+        "    // still invalidates stale UCHE lines on the next read barrier.\n"
+        "    barrier_uche_invalidated_ = false;\n"
+        "    barrier_wfi_done_ = true;",
+        "    const bool clean_blit = (dirty_domains_ & NM_DIRTY_BLIT_CACHE) != 0u;\n"
+        "    const bool a730_inv_uche = is_a730();\n"
+        "    const bool clean_depth = ds_cleared || (a730_inv_uche && (dirty_domains_ & NM_DIRTY_CCU_DEPTH) != 0u);\n"
+        "    const bool dirty_color = (dirty_domains_ & NM_DIRTY_CCU_COLOR) != 0u;\n"
+        "    const bool cp_mem_dirty = (dirty_domains_ & NM_DIRTY_CP_MEM_WRITE) != 0u;\n"
+        "    const bool clean_uche = a730_inv_uche && has_dirty_uche();\n"
+        "    const bool inv_depth = clean_depth;\n"
+        "    const bool inv_color = color_cleared || (a730_inv_uche && dirty_color);\n"
+        "    NmEmitStatus st = emit_ev(CCU_CLEAN_COLOR);\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    if (clean_depth) {\n"
+        "        st = emit_ev(CCU_CLEAN_DEPTH);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (clean_blit) {\n"
+        "        st = emit_ev(CCU_RESOLVE_CLEAN);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (clean_uche) {\n"
+        "        st = emit_ev(cp_mem_dirty ? CACHE_FLUSH7 : CACHE_CLEAN);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    static const bool sSplitAllBarriersClr = []() {\n"
+        "        const char *e = getenv(\"NATIVE_METAL_SPLIT_ALL_BARRIERS\");\n"
+        "        return e && e[0] != '\\0' && e[0] != '0';\n"
+        "    }();\n"
+        "    const bool split_clr_sync = sSplitAllBarriersClr || is_a750() || clean_uche;\n"
+        "    if (split_clr_sync) {\n"
+        "        st = emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (inv_depth) {\n"
+        "        st = emit_ev(CCU_INVALIDATE_DEPTH);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (inv_color) {\n"
+        "        st = emit_ev(CCU_INVALIDATE_COLOR);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (a730_inv_uche) {\n"
+        "        st = emit_ev(CACHE_INVALIDATE7);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    if (!split_clr_sync) {\n"
+        "        st = emit_pkt7(CP_WAIT_MEM_WRITES, nullptr, 0);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    if (a730_inv_uche && cp_mem_dirty) {\n"
+        "        st = emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n"
+        "    dirty_domains_ &= ~(NM_DIRTY_CCU_COLOR | NM_DIRTY_BLIT_CACHE);\n"
+        "    ccu_color_multi_mrt_or_layered_ = false;\n"
+        "    barrier_color_ccu_flushed_ = true;\n"
+        "    if (clean_uche) {\n"
+        "        dirty_domains_ &= ~(NM_DIRTY_UCHE_WRITE | NM_DIRTY_IMAGE_WRITE);\n"
+        "        barrier_uche_flushed_ = true;\n"
+        "    }\n"
+        "    if (a730_inv_uche) {\n"
+        "        dirty_domains_ &= ~NM_DIRTY_CP_MEM_WRITE;\n"
+        "    }\n"
+        "    if (clean_depth) {\n"
+        "        dirty_domains_ &= ~NM_DIRTY_CCU_DEPTH;\n"
+        "    }\n"
+        "    if ((dirty_domains_ & (NM_DIRTY_CCU_COLOR | NM_DIRTY_CCU_DEPTH | NM_DIRTY_BLIT_CACHE)) == 0u) {\n"
+        "        barrier_ccu_flushed_ = true;\n"
+        "    }\n"
+        "    if (inv_depth) {\n"
+        "        barrier_depth_ccu_invalidated_ = true;\n"
+        "    }\n"
+        "    if (inv_color) {\n"
+        "        barrier_color_ccu_invalidated_ = true;\n"
+        "    }\n"
+        "    if (barrier_color_ccu_invalidated_ && barrier_depth_ccu_invalidated_) {\n"
+        "        barrier_ccu_invalidated_ = true;\n"
+        "    }\n"
+        "    barrier_uche_invalidated_ = a730_inv_uche;\n"
+        "    if (a730_inv_uche) {\n"
+        "        barrier_cche_invalidated_ = true;\n"
+        "    }\n"
+        "    barrier_wfi_done_ = true;",
+        "ib_writer.cpp A730 emit_a740_sysmem_clear_sync blit/UCHE/stencil coherency",
+    )
+    patch_replace(
+        ib_writer_path,
+        "        UCHE_CACHE_WAYS(A7XX, .dword = a750 ? sA750UcheWays : 0x00040004u),",
+        "        UCHE_CACHE_WAYS(A7XX, .dword = a750 ? sA750UcheWays : (is_a730() ? 0x00000000u : 0x00040004u)),",
+        "ib_writer.cpp FD730 UCHE_CACHE_WAYS=0",
+    )
+
+    # 5c. emitter.cpp: enable UBWC-UCHE coherent barriers & 2 MiB GMEM-friendly 120 Hz policy on A730
+    #     (exclude a740_high_tile_color_early/demote & fb_persistent_1x_ok, keep 2880x1800 linear FB-fetch
+    #      Liquid Glass passes in on-chip 2 MiB GMEM SRAM, and reset primitive_restart across tiles!)
     emitter_path = nm / "cpp/pm4-a740/src/emitter.cpp"
     for old_e, new_e, lbl in [
         (
@@ -274,13 +418,6 @@ def main() -> None:
             "emitter.cpp a740_gmem_clear_ubwc A730 parity",
         ),
         (
-            "                                const bool a740_high_tile_color_early =\n"
-            "                                    limits.chip_id == NM_ADRENO740_CHIP_ID &&",
-            "                                const bool a740_high_tile_color_early =\n"
-            "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
-            "emitter.cpp a740_high_tile_color_early A730 parity",
-        ),
-        (
             "                                const bool a740_zero_draw_linear_multi_tile =\n"
             "                                    limits.chip_id == NM_ADRENO740_CHIP_ID && !sDisableZeroDrawSysmem &&",
             "                                const bool a740_zero_draw_linear_multi_tile =\n"
@@ -293,13 +430,6 @@ def main() -> None:
             "                                const bool a740_3d_sysmem_1x =\n"
             "                                    (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
             "emitter.cpp a740_3d_sysmem_1x A730 parity",
-        ),
-        (
-            "                            if (limits.chip_id == NM_ADRENO740_CHIP_ID &&\n"
-            "                                a740_prefer_sysmem_1x_active(limits.lrz_tracker != nullptr) &&",
-            "                            if ((limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&\n"
-            "                                a740_prefer_sysmem_1x_active(limits.lrz_tracker != nullptr) &&",
-            "emitter.cpp fb_persistent_1x_ok A730 parity",
         ),
         (
             "                        if (limits.chip_id == NM_ADRENO740_CHIP_ID &&\n"
@@ -316,17 +446,54 @@ def main() -> None:
             "emitter.cpp a740_linear_mrt_ls_demote A730 parity",
         ),
         (
-            "                        const bool a740_high_tile_color_demote =\n"
-            "                            limits.chip_id == NM_ADRENO740_CHIP_ID &&",
-            "                        const bool a740_high_tile_color_demote =\n"
-            "                            (limits.chip_id == NM_ADRENO740_CHIP_ID || limits.chip_id == NM_ADRENO730_CHIP_ID) &&",
-            "emitter.cpp a740_high_tile_color_demote A730 parity",
+            "                                        case NM_CMD_DRAW_PRIMITIVES:\n"
+            "                                        case NM_CMD_DRAW_INDEXED_PRIMITIVES:\n"
+            "                                        case NM_CMD_DRAW_PRIMITIVES_INDIRECT:\n"
+            "                                        case NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT:\n"
+            "                                            seen_first_draw = true;\n"
+            "                                            break;",
+            "                                        case NM_CMD_DRAW_INDEXED_PRIMITIVES:\n"
+            "                                        case NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT:\n"
+            "                                            mask |= NM_DYN_RESET_PRIM_RESTART;\n"
+            "                                            seen_first_draw = true;\n"
+            "                                            break;\n"
+            "                                        case NM_CMD_DRAW_PRIMITIVES:\n"
+            "                                        case NM_CMD_DRAW_PRIMITIVES_INDIRECT:\n"
+            "                                            seen_first_draw = true;\n"
+            "                                            break;",
+            "emitter.cpp compute_tile_reset_mask NM_DYN_RESET_PRIM_RESTART",
+        ),
+        (
+            "                            if (!pre_vsc_fb_guard_disabled() &&\n"
+            "                                !a750_linear_heavy_fb_keep_gmem &&\n"
+            "                                !a750_vsc_fb_keep_gmem &&",
+            "                            const bool a730_linear_fb_keep_gmem =\n"
+            "                                (limits.chip_id == NM_ADRENO730_CHIP_ID) &&\n"
+            "                                ((rp.sample_count ? rp.sample_count : 1u) == 1u) &&\n"
+            "                                !rp.has_depth_stencil &&\n"
+            "                                (rp.color_count == 1u) &&\n"
+            "                                (rp.colors[0].layout == NM_LAYOUT_LINEAR) &&\n"
+            "                                (fb_rp_pixels >= 1500000ULL) &&\n"
+            "                                (gmem_active_tiles <= 12u) &&\n"
+            "                                (pass_draw_count <= 48u);\n"
+            "                            if (!pre_vsc_fb_guard_disabled() &&\n"
+            "                                !a730_linear_fb_keep_gmem &&\n"
+            "                                !a750_linear_heavy_fb_keep_gmem &&\n"
+            "                                !a750_vsc_fb_keep_gmem &&",
+            "emitter.cpp keep A730 2880x1800 linear Liquid Glass FB-fetch passes in 2 MiB GMEM",
         ),
     ]:
         patch_replace(emitter_path, old_e, new_e, lbl)
 
-    # 5c. NativeAdrenoMetalV2.mm: report accurate Qualcomm Adreno 730 device & product name
+    # 5d. NativeAdrenoMetalV2.mm: report accurate Qualcomm Adreno 730 device & product name + enable TILE6_3 mipmaps
     objc_mm = nm / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm"
+    patch_replace(
+        objc_mm,
+        "    return (sEnv >= 0) ? (sEnv != 0 ? YES : NO) : ((chipId == NM_ADRENO750_CHIP_ID) ? YES : NO);\n}",
+        "    return (sEnv >= 0) ? (sEnv != 0 ? YES : NO)\n"
+        "                       : ((chipId == NM_ADRENO750_CHIP_ID || chipId == NM_ADRENO730_CHIP_ID) ? YES : NO);\n}",
+        "NativeAdrenoMetalV2.mm enable TILE6_3 macrotiled mipmaps on A730",
+    )
     patch_replace(
         objc_mm,
         "- (NSString *)name {\n"

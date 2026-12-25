@@ -1,0 +1,89 @@
+diff --git a/cpp/air-to-nir/src/ir3_pipeline.cpp b/cpp/air-to-nir/src/ir3_pipeline.cpp
+index a9f979b..7af0113 100644
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -576,13 +576,13 @@ void mark_speculatable_global_const_loads(nir_shader *nir);
+ // Because the hoisted `if` sits at nonuniform_cf_nesting == 0, Mesa's nir_opt_preamble
+ // reconstructs the exact uniform guard inside the hardware preamble (shps..shpe) and
+ // loads all values ONCE per wave into constant RAM c[] with ZERO fault risk when cond==0.
+-void hoist_uniform_if_const_loads(nir_shader *nir, bool aggressive, uint32_t max_scalars_override = 0u) {
+-    if (legacy_v34_mode()) return;
++uint32_t hoist_uniform_if_const_loads(nir_shader *nir, bool aggressive, uint32_t max_scalars_override = 0u) {
++    if (legacy_v34_mode()) return 0u;
+     static const bool s_enable = []() {
+         const char *e = std::getenv("NM_AIR_NO_UNIFORM_IF_HOIST");
+         return !e || !e[0] || e[0] == '0';
+     }();
+-    if (!s_enable) return;
++    if (!s_enable) return 0u;
+ 
+     auto is_u32_ext_simple = [](nir_def *d) -> bool {
+         if (!d || d->bit_size != 64u || d->num_components != 1u) return false;
+@@ -1185,6 +1185,7 @@ void hoist_uniform_if_const_loads(nir_shader *nir, bool aggressive, uint32_t max
+         nir_opt_cse(nir);
+         nir_opt_dce(nir);
+     }
++    return total_hoisted_scalars;
+ }
+ 
+ // Tag safe uniform constant-buffer load_global intrinsics with ACCESS_CAN_SPECULATE
+@@ -1382,13 +1383,13 @@ void mark_speculatable_global_const_loads(nir_shader *nir) {
+ // store_global_ir3 with split (base64, off32, .base=imm) BEFORE ir3_nir_lower_64b_global (which
+ // hardcodes offset=0 and forces software 64-bit carry propagation for every offset!).
+ // Unlocks hardware ldg/stg imm13, ldg.a/stg.a g[base + off32 + imm8], and ldg.k bulk copies.
+-void lower_global_to_ir3_base_offset(nir_shader *nir) {
+-    if (legacy_v34_mode()) return;
++bool lower_global_to_ir3_base_offset(nir_shader *nir) {
++    if (legacy_v34_mode()) return false;
+     static const bool s_enable = []() {
+         const char *e = std::getenv("NM_AIR_GLOBAL_IR3_ADDR");
+         return !e || !e[0] || e[0] != '0';
+     }();
+-    if (!s_enable) return;
++    if (!s_enable) return false;
+ 
+     // First split 64-bit / >vec4 / unaligned global accesses to native 8/16/32-bit <=vec4
+     // (identical to Mesa ir3_nir.c:1554 ir3_mem_access_size_align) so 64-bit pointer loads
+@@ -1611,6 +1612,7 @@ void lower_global_to_ir3_base_offset(nir_shader *nir) {
+         nir_opt_cse(nir);
+         nir_opt_dce(nir);
+     }
++    return any_progress;
+ }
+ 
+ // Eliminate redundant loop-carried keyed-cache selects (v322, e.g. WLE_CS240 volumetric
+@@ -11349,7 +11351,12 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+             ? nir_shader_clone(nullptr, nir)
+             : nullptr;
+     mark_speculatable_global_const_loads(nir);
+-    hoist_uniform_if_const_loads(nir, /*aggressive=*/true);
++    const uint32_t initial_hoisted_scalars =
++        hoist_uniform_if_const_loads(nir, /*aggressive=*/true);
++    if (initial_hoisted_scalars == 0u && pre_hoist_nir) {
++        ralloc_free(pre_hoist_nir);
++        pre_hoist_nir = nullptr;
++    }
+     mark_speculatable_global_const_loads(nir);
+     // Keep a pre-lower_global_to_ir3_base_offset clone for Compute/Fragment shaders so if
+     // sharing 64-bit base pointers across long live ranges pushes a borderline 48-GPR shader
+@@ -11359,7 +11366,11 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+          (entry.stage == AirStage::Compute || entry.stage == AirStage::Fragment))
+             ? nir_shader_clone(nullptr, nir)
+             : nullptr;
+-    lower_global_to_ir3_base_offset(nir);
++    const bool initial_global_ir3_changed = lower_global_to_ir3_base_offset(nir);
++    if (!initial_global_ir3_changed && pre_global_ir3_nir) {
++        ralloc_free(pre_global_ir3_nir);
++        pre_global_ir3_nir = nullptr;
++    }
+     lower_ssbo_aligned_offset_shift(nir);
+     if (!legacy_v34_mode()) loop_iv_strength_reduce(nir);
+     mark_nonuniform_bindless_accesses(nir);
+@@ -11804,6 +11815,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+             // jumping to regs=48 / 4 waves), adopting a mid variant ONLY when it improves spill
+             // or wave occupancy. Always still check conservative fallback below if max_reg > 24.
+             auto try_mid_budget = [&](uint32_t scalar_cap) {
++                if (initial_hoisted_scalars <= scalar_cap) return;
+                 nir_shader *mid_nir = nir_shader_clone(nullptr, pre_hoist_nir);
+                 mark_speculatable_global_const_loads(mid_nir);
+                 hoist_uniform_if_const_loads(mid_nir, /*aggressive=*/true, scalar_cap);

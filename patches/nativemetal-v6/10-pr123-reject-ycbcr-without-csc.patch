@@ -1,0 +1,125 @@
+commit 0389d5fdb4c1875636ea702c91396a204ecc29da
+Author: Sharky Wang <rponeawa@qq.com>
+Date:   Fri Dec 25 02:59:18 2026 +0800
+
+    fix(objc): reject bi-planar YCbCr IOSurface textures without CSC (#116) (#123)
+    
+    Adreno TPL1 FMT6_R8_G8B8_2PLANE_420_UNORM and FMT6_P010 return raw
+    (Y, Cb, Cr, 1) without hardware YCbCr->RGB CSC, and air-to-nir does not
+    yet lower YCbCr CSC in shaders. Returning a combined YCbCr texture for
+    MTLPixelFormatInvalid or Apple private formats 500..505 (while reporting
+    supportsYCBCRFormats == NO and colorSpaceConversionMatrix == 0) caused
+    Safari/WebKit inline video on iOS 27 to display literal (Y, Cb, Cr) as
+    (R, G, B) (pink/teal colors).
+    
+    Report supportsExtendedYUVFormats == NO and reject combined bi-planar
+    YCbCr requests in newTextureWithDescriptor:iosurface:plane: so
+    CoreAnimation and AVFoundation fall back to explicit plane-0 R8/R16 and
+    plane-1 RG8/RG16 views with their own BT.601/BT.709/BT.2020 CSC shaders.
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index c95e6dc..efeb7f1 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -39838,7 +39838,11 @@ - (BOOL)supportsTextureSwizzle { return YES; }
+ - (BOOL)supportsSRGBwrites { return YES; }
+ - (BOOL)supportsBGR10A2 { return YES; }
+ - (BOOL)supportsExtendedXR10Formats { return NM_V2_ADVERTISE_EXTENDED_XR10; }
+-- (BOOL)supportsExtendedYUVFormats { return YES; }
++// Contract 7 honest reporting: Adreno TPL1 has no hardware YCbCr->RGB CSC and air-to-nir has no
++// YCbCr CSC shader lowering yet, so extended private YUV formats (500..505) are unsupported
++// (matching supportsYCBCRFormats == NO and nm_v2_map_mtl_pixel_format(500..505) == NM_FMT_NONE).
++// Public packed 4:2:2 formats (GBGR422/BGRG422) and explicit R8/RG8 plane views remain supported.
++- (BOOL)supportsExtendedYUVFormats { return NO; }
+ - (BOOL)supportsNonUniformThreadgroupSize { return YES; }
+ - (BOOL)supportsBaseVertexInstanceDrawing { return YES; }
+ - (BOOL)supportsIndirectDrawAndDispatch { return YES; }
+@@ -41749,6 +41753,17 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+     const BOOL bindBiPlanarYCbCr =
+         (ycbcrFmt != NM_FMT_NONE) &&
+         (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u));
++    if (bindBiPlanarYCbCr) {
++        // Adreno TPL1 FMT6_R8_G8B8_2PLANE_420_UNORM / FMT6_P010 output raw (Y, Cb, Cr, 1) without
++        // hardware YCbCr->RGB CSC, and air-to-nir has no YCbCr CSC shader lowering yet. Accepting
++        // single-texture YCbCr requests causes Safari/WebKit video to render literal (Y, Cb, Cr)
++        // as (R, G, B) (UniXNU/NativeMetal#116). Reject honestly to match supportsYCBCRFormats == NO,
++        // supportsExtendedYUVFormats == NO, and colorSpaceConversionMatrix == 0 so CoreAnimation /
++        // AVFoundation fall back to explicit plane-0 R8/R16 + plane-1 RG8/RG16 views with their own
++        // BT.601/BT.709/BT.2020 CSC shader.
++        nm_v2_log_nil_tex("newTextureWithDescriptor:iosurface:plane:", "ycbcr_csc_unsupported", desc, ycbcrFmt, -1);
++        return nil;
++    }
+ 
+     // Bracket IOSurface address queries with IOSurfaceLock/Unlock and compute tight per-plane
+     // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+index a8fa74e..88a1a73 100644
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -5457,8 +5457,12 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
+         }
+     }
+ 
+-    // 6. Bi-planar '420v' IOSurface with CASurface::metal_texture private YCbCr format (500) + Active RO -> RW.
++    // 6. Bi-planar '420v' IOSurface (#116): reject combined YCbCr requests without CSC (0, 500..505)
++    //    consistently with supportsYCBCRFormats/supportsExtendedYUVFormats == NO, while explicit
++    //    per-plane R8Unorm (plane 0) + RG8Unorm (plane 1) views and Active RO -> RW shadow fallback succeed.
+     {
++        assert(((BOOL (*)(id, SEL))objc_msgSend)(dev, @selector(supportsYCBCRFormats)) == NO);
++        assert(((BOOL (*)(id, SEL))objc_msgSend)(dev, @selector(supportsExtendedYUVFormats)) == NO);
+         const NSUInteger yw = 256, yh = 128;
+         const NSUInteger uvw = yw / 2, uvh = yh / 2;
+         NSArray *planes = @[
+@@ -5488,25 +5492,50 @@ static void test_iosurface_active_ro_then_rw_shadow_fallback(id<MTLDevice> dev)
+         };
+         IOSurfaceRef ySurf = IOSurfaceCreate((__bridge CFDictionaryRef)yProps);
+         assert(ySurf != nullptr);
+-        MTLTextureDescriptor *yRo = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)500
++        const MTLPixelFormat rejectedYcbcrFmts[] = {
++            MTLPixelFormatInvalid,
++            (MTLPixelFormat)500,
++            (MTLPixelFormat)501,
++            (MTLPixelFormat)502,
++            (MTLPixelFormat)503,
++            (MTLPixelFormat)504,
++            (MTLPixelFormat)505,
++        };
++        for (MTLPixelFormat yf : rejectedYcbcrFmts) {
++            MTLTextureDescriptor *yDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:yf
++                                                                                             width:yw
++                                                                                            height:yh
++                                                                                         mipmapped:NO];
++            yDesc.usage = MTLTextureUsageShaderRead;
++            assert([dev newTextureWithDescriptor:yDesc iosurface:ySurf plane:0] == nil);
++        }
++        MTLTextureDescriptor *yRo = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                        width:yw
+                                                                                       height:yh
+                                                                                    mipmapped:NO];
+         yRo.usage = MTLTextureUsageShaderRead;
+-        MTLTextureDescriptor *yRw = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)500
++        MTLTextureDescriptor *yRw = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                        width:yw
+                                                                                       height:yh
+                                                                                    mipmapped:NO];
+         yRw.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
++        MTLTextureDescriptor *uvRo = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm
++                                                                                        width:uvw
++                                                                                       height:uvh
++                                                                                    mipmapped:NO];
++        uvRo.usage = MTLTextureUsageShaderRead;
+         @autoreleasepool {
+             id<MTLTexture> tRo = [dev newTextureWithDescriptor:yRo iosurface:ySurf plane:0];
+             assert(tRo != nil);
++            id<MTLTexture> tUv = [dev newTextureWithDescriptor:uvRo iosurface:ySurf plane:1];
++            assert(tUv != nil);
+             id<MTLTexture> tRw = [dev newTextureWithDescriptor:yRw iosurface:ySurf plane:0];
+             assert(tRw != nil);
+             BOOL yShadow = NO, yRoFlag = YES;
+             assert(nm_v2_host_test_texture_backing_info(tRw, &yShadow, &yRoFlag, nullptr));
+             assert(yShadow && !yRoFlag);
+             tRo = nil;
++            tUv = nil;
+             tRw = nil;
+         }
+         CFRelease(ySurf);
