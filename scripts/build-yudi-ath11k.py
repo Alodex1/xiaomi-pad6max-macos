@@ -148,6 +148,16 @@ def main() -> None:
         (gen / 'wmi.c').write_text(wmi_source.replace(wmi_needle, wmi_repl))
 
     mac = (shared / 'src/nw_mac80211.c').read_text()
+    # Wave 5 Wi-Fi RX turbo: enlarge deferred RX queue (512 -> 2048) and rx_work dequeue
+    # budget (64 -> 256) so sustained 802.11ac A-MPDU downlink bursts drain without drops
+    # or extra workqueue round-trips.
+    for old_m, new_m in (
+        ('#define RXQ_MAX 512', '#define RXQ_MAX 2048'),
+        ('for (unsigned budget = 64; budget && (skb = skb_dequeue(&g_rxq)); budget--) {',
+         'for (unsigned budget = 256; budget && (skb = skb_dequeue(&g_rxq)); budget--) {'),
+    ):
+        assert old_m in mac, f'nw_mac80211.c missing RX anchor: {old_m}'
+        mac = mac.replace(old_m, new_m, 1)
     mac += r"""
 struct ieee80211_sta *ieee80211_find_sta_by_ifaddr(struct ieee80211_hw *hw, const u8 *addr, const u8 *local) {
     if (hw != g_hw || !g_sta || !ether_addr_equal(g_sta->addr, addr)) return 0;
@@ -350,7 +360,8 @@ void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work) {
         '    for (int i = 0; i < sb->n_channels; i++) {\n'
         '      u32 fl = sb->channels[i].flags;\n'
         '      if (fl & IEEE80211_CHAN_DISABLED) continue;\n'
-        '      if (nw_wifi_stats.scans == 0u && (fl & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR))) continue;\n'
+        '      /* Fast boot scan (#1) and connected background wildcard scans skip passive/DFS channels to avoid 2.9s off-channel stalls. */\n'
+        '      if ((nw_wifi_stats.scans == 0u || (C.state == NW_STA_UP && len == 0u)) && (fl & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR))) continue;\n'
         '      rq->req.channels[k++] = &sb->channels[i];\n'
         '    } }\n'
         '  if (k == 0) {\n'

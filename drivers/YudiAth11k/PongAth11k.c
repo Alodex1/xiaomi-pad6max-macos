@@ -67,11 +67,13 @@ void pong_ath11k_mhi_failed(struct mhi_controller *controller, int reason)
     for (u32 i = wmi_count > ARRAY_SIZE(last_wmi) ? wmi_count - ARRAY_SIZE(last_wmi) : 0; i < wmi_count; ++i)
         lx_log(3, "WMI before firmware stop: #%u command=0x%x", i + 1, last_wmi[i % ARRAY_SIZE(last_wmi)]);
 }
+void nw_wifi_rx_flush(void);
 static void receive(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; nw_sta_rx(skb); }
 static void scanned(struct ieee80211_hw *hw, bool aborted) { (void)hw; nw_sta_scan_done(aborted); }
 static const struct nw_wifi_hooks hooks = {
     .registered = registered, .rx = receive, .scan_done = scanned,
     .beacon_loss = nw_sta_link_lost, .eapol_status = nw_sta_eapol_status,
+    .rx_flush = nw_wifi_rx_flush,
 };
 
 int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b)

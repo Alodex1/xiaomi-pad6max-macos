@@ -110,8 +110,10 @@ static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__c
  "com.apple.metadata.mds.spindump,com.apple.icloud.searchpartyd,"
  "com.apple.analyticsd,com.apple.osanalytics.osanalyticshelper,com.apple.wifianalyticsd,"
  "com.apple.memoryanalyticsd,com.apple.audioanalyticsd,com.apple.ecosystemanalyticsd,"
- "com.apple.systemmigrationd,com.apple.prngseedd,com.apple.uarppersonalizationd,"
- "com.apple.macos.studentd,com.apple.geoanalyticsd,com.apple.CommCenter";
+ "com.apple.installandsetup.systemmigrationd,com.apple.prngseedd,com.apple.uarppersonalizationd,"
+ "com.apple.macos.studentd,com.apple.geoanalyticsd,com.apple.CommCenter,"
+ "com.apple.spindump,com.apple.ReportCrash.Root,com.apple.remotemanagementd,"
+ "com.apple.AssetCacheLocatorService,com.apple.AssetCache.builtin";
 // Curated macOS per-user bloat LaunchAgents (disabled in disabled.<uid>.plist + RemovableServices,
 // overridable via `disable-agents=0` or `launchctl enable gui/<uid>/<label>`). Keeps Widgets (chronod),
 // Weather, Apple ID (akd/cdpd/accountsd/apsd/secd/cloudd/identityservicesd), App Store, mobileassetd,
@@ -140,9 +142,15 @@ static const char macos_disabled_agents[] __attribute__((section("__DATA_CONST,_
  "com.apple.AMPLibraryAgent,com.apple.newsd,com.apple.peopled,com.apple.studentd,"
  "com.apple.triald,com.apple.routined,com.apple.tipsd,"
  "com.apple.ap.adprivacyd,com.apple.ap.promotedcontentd,"
- "com.apple.rtcreportingd,com.apple.ReportMemoryException";
+ "com.apple.rtcreportingd,com.apple.ReportMemoryException,"
+ "com.apple.StorageManagement.Service,com.apple.AccessibilityUIServer,"
+ "com.apple.spindump_agent,com.apple.ReportCrash,com.apple.RemoteManagementAgent,"
+ "com.apple.AssetCache.agent,com.apple.installandsetup.migrationhelper.user,"
+ "com.apple.accessibility.LiveTranscriptionAgent,com.apple.accessibility.MotionTrackingAgent,"
+ "com.apple.accessibility.dfrhud,com.apple.accessibility.mediaaccessibilityd,"
+ "com.apple.ContainerMigrationService";
 #endif
-enum { POLICY_BUF_CAP = 16384u, AGENT_JOBS_CAP = 4096u, LAUNCHD_TEXT_CAP = 65536u };
+enum { POLICY_BUF_CAP = 16384u, AGENT_JOBS_CAP = 8192u, LAUNCHD_TEXT_CAP = 65536u };
 static char jobs[1024],enable_jobs[256];
 volatile int sheng_watchdog_policy_status=-1;
 

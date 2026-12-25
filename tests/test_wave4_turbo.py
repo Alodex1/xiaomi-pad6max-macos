@@ -51,6 +51,9 @@ class TestWave4Turbo(unittest.TestCase):
         self.assertIn("nw_wifi_take_rx_csum_valid", ath)
         self.assertIn("CHECKSUM_UNNECESSARY", ath)
         self.assertIn("IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR", ath)
+        self.assertIn("C.state == NW_STA_UP && len == 0u", ath)
+        self.assertIn("#define RXQ_MAX 2048", ath)
+        self.assertIn("for (unsigned budget = 256; budget && (skb = skb_dequeue(&g_rxq)); budget--) {", ath)
         self.assertIn("lx_rt_yudi.c", ath)
 
         gate = (ROOT / "scripts" / "verify_and_boot_yudi.sh").read_text(encoding="utf-8")
@@ -59,23 +62,24 @@ class TestWave4Turbo(unittest.TestCase):
         pong = (ROOT / "drivers" / "YudiAth11k" / "PongAth11k.c").read_text(encoding="utf-8")
         self.assertIn("24u * 1024u * 1024u", pong)
         self.assertIn("last_raise_ms", pong)
+        self.assertIn(".rx_flush = nw_wifi_rx_flush", pong)
 
         plat = (ROOT / "package" / "YudiWifiPlatform.cpp").read_text(encoding="utf-8")
         self.assertIn("kDmaCacheMax = 512u;", plat)
         self.assertIn("devctlOff = gWifi.pcieCap + 8u;", plat)
         self.assertIn("burst < 1023u", plat)
         self.assertIn("warm ? 10u : 1000u", plat)
+        self.assertIn("gWifi.arena->map(kIOMapAnywhere | kIOMapWriteCombineCache)", plat)
 
         stage = (ROOT / "scripts" / "stage_yudi_device.py").read_text(encoding="utf-8")
         self.assertIn("mbuf_allocpacket_list(64,", stage)
-        self.assertIn("gRxPendingPackets >= 128", stage)
         self.assertIn("kTxLimit = 512, kTxBatch = 64;", stage)
         self.assertIn("MBUF_CSUM_DID_IP | MBUF_CSUM_IP_GOOD", stage)
 
     def test_watchdog_policy_wave4_buffers_and_safety(self) -> None:
         src = (ROOT / "package" / "BootWatchdogPolicy.c").read_text(encoding="utf-8")
         self.assertIn("POLICY_BUF_CAP = 16384u", src)
-        self.assertIn("AGENT_JOBS_CAP = 4096u", src)
+        self.assertIn("AGENT_JOBS_CAP = 8192u", src)
         self.assertIn("LAUNCHD_TEXT_CAP = 65536u", src)
         self.assertIn("kalloc_data(", src)
         self.assertIn("kfree_data(", src)
@@ -98,10 +102,30 @@ class TestWave4Turbo(unittest.TestCase):
         jobs = [x for x in _extract_c_string(src, "macos_disabled_jobs").split(",") if x]
         agents = [x for x in _extract_c_string(src, "macos_disabled_agents").split(",") if x]
 
-        # Key Wave 4 bloat targets are disabled
-        for must_disable_job in ("com.apple.mlhostd", "com.apple.softwareupdated", "com.apple.metadata.mds", "com.apple.prngseedd", "com.apple.systemmigrationd"):
+        # Key Wave 4 & 5 bloat targets are disabled
+        for must_disable_job in (
+            "com.apple.mlhostd",
+            "com.apple.softwareupdated",
+            "com.apple.metadata.mds",
+            "com.apple.prngseedd",
+            "com.apple.installandsetup.systemmigrationd",
+            "com.apple.spindump",
+            "com.apple.remotemanagementd",
+            "com.apple.AssetCacheLocatorService",
+        ):
             self.assertIn(must_disable_job, jobs)
-        for must_disable_agent in ("com.apple.campo", "com.apple.BiomeAgent", "com.apple.visualintelligenced", "com.apple.accessibility.axassetsd", "com.apple.telephonyutilities.callservicesd", "com.apple.geod"):
+        for must_disable_agent in (
+            "com.apple.campo",
+            "com.apple.BiomeAgent",
+            "com.apple.visualintelligenced",
+            "com.apple.accessibility.axassetsd",
+            "com.apple.telephonyutilities.callservicesd",
+            "com.apple.geod",
+            "com.apple.StorageManagement.Service",
+            "com.apple.AccessibilityUIServer",
+            "com.apple.spindump_agent",
+            "com.apple.ReportCrash",
+        ):
             self.assertIn(must_disable_agent, agents)
 
         # Every label passes labels_valid() and buffers have ample headroom
@@ -109,7 +133,7 @@ class TestWave4Turbo(unittest.TestCase):
             self.assertRegex(lbl, r"^[A-Za-z0-9._-]+$")
         self.assertLess(sum(len(f"<key>{l}</key><true/>") for l in jobs) + 300, 16384)
         self.assertLess(sum(len(f"<key>{l}</key><true/>") for l in agents) + 300, 16384)
-        self.assertLess(len(",".join(agents)), 4096)
+        self.assertLess(len(",".join(agents)), 8192)
 
         # Protected daily-use services MUST NEVER be disabled
         protected = {

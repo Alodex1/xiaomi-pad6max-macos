@@ -1060,7 +1060,6 @@ def stage_device(
         ("package/WifiNet.cpp", 'type == kDriverVersion ? "nativewifi 1" : "WCN7850";', 'type == kDriverVersion ? "nativewifi 1" : "WCN6855";'),
         ("package/WifiNet.cpp", 'check_input(); if (second % 10 == 0) log_traffic();', 'check_input(); if (diagnostics && second % 10 == 0) log_traffic();'),
         ("package/WifiNet.cpp", 'if (!mbuf_allocpacket_list(16, MBUF_DONTWAIT, 2048, &chunks, &gRxSpare)) gRxBulkAllocations++;', 'if (!mbuf_allocpacket_list(64, MBUF_DONTWAIT, 2048, &chunks, &gRxSpare)) gRxBulkAllocations++;'),
-        ("package/WifiNet.cpp", '  if (gRxPendingPackets >= 64) flush_rx();', '  if (gRxPendingPackets >= 128) flush_rx();'),
         ("package/WifiNet.cpp", 'constexpr unsigned kTxLimit = 256, kTxBatch = 32;\nstatic_assert(kTxLimit * 2000 <= 512 * 1024, "frame credits fit the byte limit");', 'constexpr unsigned kTxLimit = 512, kTxBatch = 64;\nstatic_assert(kTxLimit * 2000 <= 1024 * 1024, "frame credits fit the byte limit");'),
         (
             "package/WifiNet.cpp",

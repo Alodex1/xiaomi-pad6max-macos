@@ -641,9 +641,12 @@ bool setupIsolation() {
             pmap_set_cache_attributes((ppnum_t)pg, VM_WIMG_WCOMB);
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    // MHI rings and the BHI image are coherent DMA. The descriptor mapping stays
-    // cacheable, so the CPU must use an uncached view of the same pages.
-    gWifi.arenaMap = gWifi.arena->map(kIOMapAnywhere | kIOMapInhibitCache);
+    // MHI rings and the BHI image are coherent DMA. The physical pages are
+    // marked VM_WIMG_WCOMB above, so map the arena with kIOMapWriteCombineCache
+    // (ARM64 Normal Non-Cacheable): still 100% uncached for DMA coherency while
+    // allowing burst loads/stores on RX/TX memcpy and bzero instead of slow
+    // Device-nGnRnE single-beat accesses.
+    gWifi.arenaMap = gWifi.arena->map(kIOMapAnywhere | kIOMapWriteCombineCache);
     if (!gWifi.arenaMap) return fail(56, "DMA arena uncached map failed");
     gWifi.arenaVa = reinterpret_cast<uint8_t *>(gWifi.arenaMap->getVirtualAddress());
     if (!gWifi.arenaVa) return fail(56, "DMA arena uncached map failed");
@@ -878,8 +881,9 @@ uint64_t dmaMap(void *p, size_t n, int) {
 }
 
 void dmaSync(uint64_t bus, size_t n, int) {
-    /* gWifi.arenaVa is mapped kIOMapInhibitCache with VM_WIMG_WCOMB pages,
-     * so CPU accesses never populate L1/L2 D-cache; a full barrier suffices
+    /* gWifi.arenaVa is mapped kIOMapWriteCombineCache with VM_WIMG_WCOMB pages
+     * (ARM64 Normal Non-Cacheable), so CPU accesses never populate L1/L2 D-cache;
+     * a full barrier orders DMA buffers against subsequent PCIe MMIO doorbells
      * without burning per-cacheline dc civac stalls on every RX/TX packet. */
     (void)bus;
     (void)n;
