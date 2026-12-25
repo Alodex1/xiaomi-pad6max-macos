@@ -53,7 +53,6 @@ constexpr unsigned kPinEsd1      = 116u;
 // so GIC SPI 208 shared with NT36532 touch GPIO 21 is NEVER asserted, while INTR_RAW_STATUS_EN=1
 // latches any sub-50ms rising edge on GPIO 20 / GPIO 116 into GPIO_INTR_STATUS[0]!).
 constexpr uint32_t kGpioCfgOff              = 0x0000u;
-constexpr uint32_t kGpioInOutOff            = 0x0004u;
 constexpr uint32_t kGpioIntrCfgOff          = 0x0008u;
 constexpr uint32_t kGpioIntrStatusOff       = 0x000cu;
 constexpr uint32_t kIntrCfgClearMask        = (1u << 8) | (7u << 5) | (1u << 4) | (3u << 2) | (1u << 1) | 1u;

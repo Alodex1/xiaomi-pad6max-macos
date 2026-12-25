@@ -266,17 +266,7 @@ if 'IODeviceMemory::withRange(0xae01000,0x8f000);' in nld_txt:
     )
 require('IODeviceMemory::withRange(0xae00000,0x84000);' in nld_txt, 'NativeLegacyDisplay.cpp missing yudi 16K-aligned MDP range 0xae00000+0x84000')
 
-ROT_HELPER = '''extern "C" int sheng_dpu_vblank_register(void (*)(void *), void *) __attribute__((weak_import));
-extern "C" void sheng_dpu_vblank_arm(bool) __attribute__((weak_import));
-extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
-static IOInterruptEventSource *gYudiHwVsyncSource;
-static bool gYudiHwVsyncActive;
-static void yudiDpuVblankPrimaryIrq(void *) {
-    if (IOInterruptEventSource *src = __atomic_load_n(&gYudiHwVsyncSource, __ATOMIC_ACQUIRE)) {
-        src->interruptOccurred(nullptr, nullptr, 0);
-    }
-}
-static bool copyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,const void *src,uint64_t srcLength,uint64_t srcStride,
+ROT_HELPER = '''static bool copyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,const void *src,uint64_t srcLength,uint64_t srcStride,
                             uint32_t width,uint32_t height,uint32_t rotOpt,bool swapped) {
     const uint32_t srcW=swapped?height:width, srcH=swapped?width:height;
     if(!width || !height || !srcW || !srcH || dstStride<uint64_t(width)*4 || srcStride<uint64_t(srcW)*4 ||
@@ -392,90 +382,26 @@ if 'copyRotatedBgra(' not in nld_txt:
     require(old_xfer in nld_txt, 'NativeLegacyDisplay.cpp missing kickOnce transfer anchor')
     nld_txt = nld_txt.replace(old_xfer, new_xfer, 1)
 
-if 'hwVsyncTick()' not in nld_txt:
-    old_arm = '''    void armVsync() {
-        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
-        vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
-        vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
-    }'''
-    new_arm = '''    void armVsync() {
-        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
-        vsyncArmed=true;
-        if(gYudiHwVsyncActive && &sheng_dpu_vblank_arm) {
-            sheng_dpu_vblank_arm(true);
-            vsyncNext=mach_absolute_time()+vsyncInterval*3ull;
-            vsyncTimer->wakeAtTime(vsyncNext);
-            native_legacy_vsync_observed(0,vsyncHz);
-            return;
-        }
-        vsyncNext=mach_absolute_time()+vsyncInterval;
-        vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
-    }
-    void hwVsyncTick() {
-        if(!vsyncTimer)return;
-        if(!vsyncWanted()) {
-            if(&sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
-            vsyncTimer->cancelTimeout();
-            vsyncArmed=false;
-            native_legacy_vsync_observed(2,vsyncHz);
-            return;
-        }
-        const uint64_t now=mach_absolute_time();
-        const uint64_t irqAbs=(&sheng_dpu_vblank_last_abs)?sheng_dpu_vblank_last_abs():0ull;
-        const uint64_t vblankAbs=(irqAbs && irqAbs<=now && (now-irqAbs)<=vsyncInterval)?irqAbs:now;
-        vsyncPllAnchor=vblankAbs;
-        native_legacy_vsync_notify(this,vblankAbs,mach_continuous_time(),vsyncInterval);
-        native_legacy_vsync_observed(1,vsyncHz);
-        vsyncArmed=true;
-        vsyncNext=now+vsyncInterval*3ull;
-        vsyncTimer->wakeAtTime(vsyncNext);
-        if(timedKickDeferred){timedKickDeferred=false;kickSwapQueue();}
-    }'''
-    old_start_vsync = '''        vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);'''
-    new_start_vsync = '''        vsyncHz=hz;vsyncTimer=timer;native_legacy_vsync_observed(4,hz);
-        if(&sheng_dpu_vblank_register && !gYudiHwVsyncSource) {
-            IOInterruptEventSource *hwSrc=IOInterruptEventSource::interruptEventSource(
-                this,[](OSObject *owner,IOInterruptEventSource *,int){
-                    static_cast<NativeLegacyDisplay *>(owner)->hwVsyncTick();
-                });
-            if(hwSrc && loop->addEventSource(hwSrc)==kIOReturnSuccess) {
-                __atomic_store_n(&gYudiHwVsyncSource,hwSrc,__ATOMIC_RELEASE);
-                if(sheng_dpu_vblank_register(&yudiDpuVblankPrimaryIrq,this)==0) {
-                    gYudiHwVsyncActive=true;
-                } else {
-                    __atomic_store_n(&gYudiHwVsyncSource,nullptr,__ATOMIC_RELEASE);
-                    loop->removeEventSource(hwSrc);
-                    hwSrc->release();
-                }
-            } else {
-                OSSafeReleaseNULL(hwSrc);
-            }
-        }'''
-    old_stop_vsync = '''    void stopVsync() {
-        if(latchTimer)latchTimer->cancelTimeout();'''
-    new_stop_vsync = '''    void stopVsync() {
-        if(gYudiHwVsyncActive && &sheng_dpu_vblank_arm)sheng_dpu_vblank_arm(false);
-        if(gYudiHwVsyncSource) {
-            IOInterruptEventSource *hwSrc=__atomic_exchange_n(&gYudiHwVsyncSource,nullptr,__ATOMIC_ACQ_REL);
-            if(hwSrc) {
-                if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(hwSrc);
-                hwSrc->release();
-            }
-            gYudiHwVsyncActive=false;
-        }
-        if(latchTimer)latchTimer->cancelTimeout();'''
-    old_htotal = 'uint32_t hTotal=width+160,vTotal=height+23;'
-    new_htotal = 'uint32_t hTotal=width+((width>=2800 && hz>=120)?112:160),vTotal=height+23;'
-    old_hblank = 'const uint32_t hBlank=160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;'
-    new_hblank = 'const uint32_t hBlank=(width>=2800 && hz>=120)?112:160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;'
-    for old_v, new_v in (
-        (old_arm, new_arm),
-        (old_start_vsync, new_start_vsync),
-        (old_stop_vsync, new_stop_vsync),
-        (old_htotal, new_htotal),
-        (old_hblank, new_hblank),
-    ):
-        require(old_v in nld_txt, f'NativeLegacyDisplay.cpp missing vsync/edid anchor: {old_v[:60]!r}')
+# Strongly bind SM8475 hardware DPU INTF_1 VBlank hooks (YudiDpuVblank.o in libNativeLegacyDisplay.late.a)
+# and clamp 2880x1800@120Hz EDID hBlank from 160 -> 112 (646.93 MHz <= 655.35 MHz EDID 1.4 16-bit cap).
+for weak_vb, strong_vb in (
+    ('extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) __attribute__((weak_import));',
+     'extern "C" int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx);'),
+    ('extern "C" void sheng_dpu_vblank_arm(bool enable) __attribute__((weak_import));',
+     'extern "C" void sheng_dpu_vblank_arm(bool enable);'),
+    ('extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));',
+     'extern "C" uint64_t sheng_dpu_vblank_last_abs(void);'),
+):
+    if weak_vb in nld_txt:
+        nld_txt = nld_txt.replace(weak_vb, strong_vb, 1)
+
+old_htotal = 'uint32_t hTotal=width+160,vTotal=height+23;'
+new_htotal = 'uint32_t hTotal=width+((width>=2800 && hz>=120)?112:160),vTotal=height+23;'
+old_hblank = 'const uint32_t hBlank=160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;'
+new_hblank = 'const uint32_t hBlank=(width>=2800 && hz>=120)?112:160,vBlank=23,hFront=48,hSync=32,vFront=3,vSync=6;'
+if new_htotal not in nld_txt:
+    for old_v, new_v in ((old_htotal, new_htotal), (old_hblank, new_hblank)):
+        require(old_v in nld_txt, f'NativeLegacyDisplay.cpp missing edid 120Hz anchor: {old_v[:60]!r}')
         nld_txt = nld_txt.replace(old_v, new_v, 1)
 
 nld_src.write_text(nld_txt)

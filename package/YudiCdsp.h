@@ -725,7 +725,7 @@ static int cdspVoteRails() {
     if (!db) return -12;
     int rc = -2;
     if (readCmdDb(db)) {
-        QcomRpmhArc cx = {}, mxc = {}, nsp = {};
+        QcomRpmhResource cx = {}, mxc = {}, nsp = {};
         const bool hasCx  = !qcom_cmd_db_find(db, kCmdDbSize, "cx.lvl", &cx);
         const bool hasMxc = !qcom_cmd_db_find(db, kCmdDbSize, "mxc.lvl", &mxc) ||
                             !qcom_cmd_db_find(db, kCmdDbSize, "mx.lvl", &mxc);
