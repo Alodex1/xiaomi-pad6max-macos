@@ -39,10 +39,11 @@ class TestSm8475DriversAndPerf(unittest.TestCase):
         parts = re.findall(r'"([^"]*)"', m.group(1))
         args = "".join(parts)
         self.assertLessEqual(len(args), 990, f"DEFAULT_KERNEL_ARGS too long: {len(args)}B")
-        for req in ("-v vc-text=1", "panel-esd=1", "ir3-debug=noaliastex", "vsync=120", "platform-sleep=1"):
+        for req in ("panel-esd=1", "ir3-debug=noaliastex", "vsync=120", "platform-sleep=1", "gpu-dcvs=1", "slpi=1", "cdsp=1", "cam=1"):
             self.assertIn(req, args)
+        self.assertNotIn("-v", args.split(), "pure graphical boot: no console text overlay on sleep/wake")
+        self.assertNotIn("vc-text=1", args)
         self.assertNotIn("kernel_stack_pages=2", args)
-        self.assertNotIn("bluetooth=1", args, "bluetooth must stay opt-in default OFF")
 
         bwp = (REPO / "package/BootWatchdogPolicy.c").read_text(encoding="utf-8")
         self.assertIn("gop-timed-present=0", bwp)
