@@ -50,20 +50,24 @@ ksize = struct.unpack_from("<I", boot, 8)[0]
 kdata = boot[4096 : 4096 + ksize]
 gz_off = kdata.find(b"\x1f\x8b\x08")
 assert gz_off >= 0, "boot.img kernel missing gzipped UEFI payload"
-raw_uefi = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(kdata[gz_off:])
-uefi_sha = hashlib.sha256(raw_uefi).hexdigest()
+raw_uefi = zlib.decompressobj(16 + zlib.MAX_WBITS)
+uefi_bytes = raw_uefi.decompress(kdata[gz_off:])
+dtb_bytes = raw_uefi.unused_data
+uefi_sha = hashlib.sha256(uefi_bytes).hexdigest()
+dtb_sha = hashlib.sha256(dtb_bytes).hexdigest()
 PROBE_V2_FD_SHAS = {
     "1fc9150d603d0ba566f9f94b6df7e3a5be1c127d7012c7148f77e2065359a32f",
 }
-assert hashlib.sha256(raw_uefi[272:]).hexdigest() not in PROBE_V2_FD_SHAS, "LETHAL: probe-v2 SILICIUM_UEFI.fd packed instead of DarwinBoot UEFI FD!"
-assert b"PROBE COMPLETE" not in raw_uefi, "LETHAL: probe-v2 string inside UEFI FD!"
+assert hashlib.sha256(uefi_bytes[272:]).hexdigest() not in PROBE_V2_FD_SHAS, "LETHAL: probe-v2 SILICIUM_UEFI.fd packed instead of DarwinBoot UEFI FD!"
+assert b"PROBE COMPLETE" not in uefi_bytes, "LETHAL: probe-v2 string inside UEFI FD!"
+assert len(dtb_bytes) >= 400_000 and dtb_bytes[:4] == b"\xd0\x0d\xfe\xed", f"LETHAL: stub/invalid DTB appended ({len(dtb_bytes)} B); must use stock yudi-capep-0x213.dtb!"
 
 meta = json.loads(jp.read_text())
 args = meta.get("kernel_args", "")
 assert 100 < len(args) <= 990, f"Unsafe kernel_args length: {len(args)} (must be <= 990)"
 for req in ("yudi-cdc=1", "yudi-cdc-smmu=1", "panel-esd=1", "ir3-debug=noaliastex"):
     assert req in args, f"Missing required safety boot-arg: {req}"
-print(f"GATE 1 PASS: kernel={len(data)//1048576} MiB, MSR=0, ZERO __NATIVE_DATA, uefi={uefi_sha[:12]}, args={len(args)}B")
+print(f"GATE 1 PASS: kernel={len(data)//1048576} MiB, MSR=0, ZERO __NATIVE_DATA, uefi={uefi_sha[:12]}, dtb={len(dtb_bytes)}B({dtb_sha[:12]}), args={len(args)}B")
 PY
 
 echo "=== [GATE 2] FAT32 payload.img 6-file integrity audit ==="
